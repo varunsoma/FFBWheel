@@ -2,6 +2,7 @@
 #define FFB_ENGINE_H
 
 #include <stdint.h>
+#include "usb_hid_desc.h"
 
 /* Maximum simultaneous FFB effects DirectInput can load */
 #define FFB_MAX_EFFECTS  8
@@ -43,8 +44,12 @@ typedef struct {
 /* Initialise FFB effect table */
 void FFB_Init(void);
 
-/* Called from USB HID OUT callback with raw PID report bytes */
+/* Called from USB HID OUT callback or EP0 feature SET_REPORT */
 void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len);
+
+/* Fill PID Block Load / Pool reports for class GET_REPORT requests */
+void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report);
+void FFB_GetPidPoolReport(PID_PoolReport_t *out_report);
 
 /* Calculate and return combined motor torque for current wheel state.
    wheel_angle_deg: current steering angle in degrees
