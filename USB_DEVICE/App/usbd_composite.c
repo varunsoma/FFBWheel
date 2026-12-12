@@ -11,6 +11,16 @@
 #include <string.h>
 #include "usbd_cdc.h"
 
+/* HID class request codes (USB HID 1.11 Section 7.2) */
+#define HID_REQ_GET_REPORT      0x01U
+#define HID_REQ_SET_REPORT      0x09U
+#define HID_REQ_SET_IDLE        0x0AU
+
+/* HID report types in wValue high byte */
+#define HID_REPORT_TYPE_INPUT   0x01U
+#define HID_REPORT_TYPE_OUTPUT  0x02U
+#define HID_REPORT_TYPE_FEATURE 0x03U
+
 static uint8_t USBD_COMPOSITE_Init(USBD_HandleTypeDef *pdev, uint8_t cfgidx);
 static uint8_t USBD_COMPOSITE_DeInit(USBD_HandleTypeDef *pdev, uint8_t cfgidx);
 static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req);
@@ -35,6 +45,13 @@ USBD_ClassTypeDef USBD_COMPOSITE = {
 static uint8_t s_hid_out_buf[HID_OUT_EP_SIZE];
 static uint8_t s_cdc_out_buf[CDC_DATA_EP_SIZE];
 static uint8_t s_cdc_cmd_buf[8];
+
+/* Dedicated EP0 feature report buffer so feature SET_REPORT does not
+   overwrite s_hid_out_buf or get lost on EP0 data stage completion.      */
+static uint8_t s_hid_feat_rx_buf[32];
+static uint8_t s_hid_feat_tx_buf[32];
+static volatile uint8_t  s_hid_feat_rx_pending = 0;
+static volatile uint16_t s_hid_feat_rx_len     = 0;
 
 #define CDC_TX_BUF_SIZE  512
 static uint8_t s_cdc_tx_buf[CDC_TX_BUF_SIZE];
@@ -95,9 +112,11 @@ static uint8_t USBD_COMPOSITE_Init(USBD_HandleTypeDef *pdev, uint8_t cfgidx)
     USBD_LL_PrepareReceive(pdev, HID_OUT_EP, s_hid_out_buf, HID_OUT_EP_SIZE);
     USBD_LL_PrepareReceive(pdev, CDC_OUT_EP, s_cdc_out_buf, CDC_DATA_EP_SIZE);
 
-    s_hid_tx_busy = 0;
-    s_cdc_tx_busy = 0;
-    s_cdc_dtr     = 0;   /* port not open yet */
+    s_hid_tx_busy         = 0;
+    s_cdc_tx_busy         = 0;
+    s_cdc_dtr             = 0;   /* port not open yet */
+    s_hid_feat_rx_pending = 0;
+    s_hid_feat_rx_len     = 0;
     return USBD_OK;
 }
 
@@ -107,9 +126,11 @@ static uint8_t USBD_COMPOSITE_DeInit(USBD_HandleTypeDef *pdev, uint8_t cfgidx)
     USBD_LL_CloseEP(pdev, HID_IN_EP);  USBD_LL_CloseEP(pdev, HID_OUT_EP);
     USBD_LL_CloseEP(pdev, CDC_CMD_EP); USBD_LL_CloseEP(pdev, CDC_IN_EP);
     USBD_LL_CloseEP(pdev, CDC_OUT_EP);
-    s_hid_tx_busy = 0;
-    s_cdc_tx_busy = 0;
-    s_cdc_dtr     = 0;
+    s_hid_tx_busy         = 0;
+    s_cdc_tx_busy         = 0;
+    s_cdc_dtr             = 0;
+    s_hid_feat_rx_pending = 0;
+    s_hid_feat_rx_len     = 0;
     return USBD_OK;
 }
 
@@ -120,20 +141,66 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
 
     if (ifnum == HID_IF_NUM) {
         switch (req->bmRequest & USB_REQ_TYPE_MASK) {
-        case USB_REQ_TYPE_CLASS:
-            switch (req->bRequest) {
-            case 0x09: USBD_CtlPrepareRx(pdev, s_hid_out_buf, MIN(req->wLength, HID_OUT_EP_SIZE)); break;
-            case 0x0A: break;
-            default:   USBD_CtlError(pdev, req); return USBD_FAIL;
+        case USB_REQ_TYPE_CLASS: {
+            uint8_t report_type = (uint8_t)(req->wValue >> 8);
+            uint8_t report_id   = LOBYTE(req->wValue);
+
+            if (req->bRequest == HID_REQ_GET_REPORT) {
+                if (report_type == HID_REPORT_TYPE_FEATURE) {
+                    if (report_id == REPORT_ID_BLOCK_LOAD) {
+                        PID_BlockLoad_t bl;
+                        FFB_GetBlockLoadReport(&bl);
+                        uint16_t copy_len = MIN(req->wLength, sizeof(bl));
+                        memcpy(s_hid_feat_tx_buf, &bl, copy_len);
+                        USBD_CtlSendData(pdev, s_hid_feat_tx_buf, copy_len);
+                        return USBD_OK;
+                    }
+                    if (report_id == REPORT_ID_PID_POOL) {
+                        PID_PoolReport_t pool;
+                        FFB_GetPidPoolReport(&pool);
+                        uint16_t copy_len = MIN(req->wLength, sizeof(pool));
+                        memcpy(s_hid_feat_tx_buf, &pool, copy_len);
+                        USBD_CtlSendData(pdev, s_hid_feat_tx_buf, copy_len);
+                        return USBD_OK;
+                    }
+                }
+                /* Zero-pad any other GET_REPORT so DirectInput does not stall */
+                uint16_t zlen = MIN(req->wLength, sizeof(s_hid_feat_tx_buf));
+                memset(s_hid_feat_tx_buf, 0, zlen);
+                if (zlen > 0 && report_id != 0) {
+                    s_hid_feat_tx_buf[0] = report_id;
+                }
+                USBD_CtlSendData(pdev, s_hid_feat_tx_buf, zlen);
+                return USBD_OK;
             }
-            break;
+
+            if (req->bRequest == HID_REQ_SET_REPORT) {
+                uint16_t rx_len = MIN(req->wLength, sizeof(s_hid_feat_rx_buf));
+                if (report_type == HID_REPORT_TYPE_FEATURE && rx_len > 0) {
+                    s_hid_feat_rx_pending = 1;
+                    s_hid_feat_rx_len     = rx_len;
+                    USBD_CtlPrepareRx(pdev, s_hid_feat_rx_buf, rx_len);
+                    return USBD_OK;
+                }
+                USBD_CtlPrepareRx(pdev, s_hid_out_buf, MIN(req->wLength, HID_OUT_EP_SIZE));
+                return USBD_OK;
+            }
+
+            if (req->bRequest == HID_REQ_SET_IDLE) {
+                return USBD_OK;
+            }
+
+            USBD_CtlError(pdev, req);
+            return USBD_FAIL;
+        }
         case USB_REQ_TYPE_STANDARD:
             if (req->bRequest == USB_REQ_GET_DESCRIPTOR) {
                 if ((req->wValue >> 8) == 0x22) {
                     USBD_CtlSendData(pdev, (uint8_t *)HID_ReportDescriptor,
                                      MIN(HID_REPORT_DESC_SIZE, req->wLength));
                 } else if ((req->wValue >> 8) == 0x21) {
-                    USBD_CtlSendData(pdev, USBD_COMPOSITE_CfgDesc + 91, MIN(9, req->wLength));
+                    /* HID class descriptor starts at byte 91 of USBD_COMPOSITE_CfgDesc */
+                    USBD_CtlSendData(pdev, &USBD_COMPOSITE_CfgDesc[91], MIN(9U, req->wLength));
                 } else {
                     USBD_CtlError(pdev, req); return USBD_FAIL;
                 }
@@ -159,7 +226,7 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
                                                0 = host app closed port   */
                 s_cdc_dtr = (req->wValue & 0x01) ? 1 : 0;
                 if (s_cdc_dtr) {
-                	s_cdc_dtr_tick = HAL_GetTick();
+                    s_cdc_dtr_tick = HAL_GetTick();
                 } else {
                     /* Port closed — clear any stuck TX state */
                     s_cdc_tx_busy = 0;
@@ -194,6 +261,16 @@ static uint8_t USBD_COMPOSITE_EP0_RxReady(USBD_HandleTypeDef *pdev)
     if (s_cdc_cmd_buf[0] || s_cdc_cmd_buf[1]) {
         memcpy(&s_line_coding, s_cdc_cmd_buf, sizeof(s_line_coding));
         memset(s_cdc_cmd_buf, 0, sizeof(s_cdc_cmd_buf));
+    }
+
+    if (s_hid_feat_rx_pending) {
+        uint16_t len = s_hid_feat_rx_len;
+        s_hid_feat_rx_pending = 0;
+        s_hid_feat_rx_len     = 0;
+        if (len > 0) {
+            FFB_ProcessReport(s_hid_feat_rx_buf[0], s_hid_feat_rx_buf, len);
+        }
+        memset(s_hid_feat_rx_buf, 0, sizeof(s_hid_feat_rx_buf));
     }
     return USBD_OK;
 }
