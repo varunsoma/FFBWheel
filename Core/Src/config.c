@@ -6,6 +6,34 @@
 
 WheelConfig_t g_cfg;
 
+static uint8_t Config_IsValid(const WheelConfig_t *cfg)
+{
+    if (cfg == NULL) return 0;
+    if (cfg->magic != CONFIG_MAGIC) return 0;
+    if (cfg->wheel_range == 0 || cfg->wheel_range == 0xFFFF || cfg->wheel_range > 2160) return 0;
+    if (cfg->ffb_strength > 200) return 0;
+    if (cfg->spring_gain > 500 || cfg->damper_gain > 500 ||
+        cfg->friction_gain > 500 || cfg->inertia_gain > 500) return 0;
+    return 1;
+}
+
+static void Config_Sanitize(WheelConfig_t *cfg)
+{
+    if (cfg->wheel_range < 90 || cfg->wheel_range > 1440) {
+        cfg->wheel_range = DEFAULT_WHEEL_RANGE;
+    }
+    if (cfg->ffb_strength > 150) {
+        cfg->ffb_strength = DEFAULT_FFB_STRENGTH;
+    }
+    if (cfg->max_torque == 0 || cfg->max_torque > 100) {
+        cfg->max_torque = DEFAULT_MAX_TORQUE;
+    }
+    if (cfg->spring_gain > 300)   cfg->spring_gain   = DEFAULT_SPRING_GAIN;
+    if (cfg->damper_gain > 300)   cfg->damper_gain   = DEFAULT_DAMPER_GAIN;
+    if (cfg->friction_gain > 300) cfg->friction_gain = DEFAULT_FRICTION_GAIN;
+    if (cfg->inertia_gain > 300)  cfg->inertia_gain  = DEFAULT_INERTIA_GAIN;
+}
+
 /* ── Factory defaults ────────────────────────────────────────────────────── */
 void Config_Defaults(void)
 {
@@ -68,10 +96,11 @@ void Config_Defaults(void)
 /* ── Load from flash ─────────────────────────────────────────────────────── */
 void Config_Load(void)
 {
-    const WheelConfig_t *flash = (const WheelConfig_t*)CONFIG_FLASH_ADDR;
+    const WheelConfig_t *flash = (const WheelConfig_t *)CONFIG_FLASH_ADDR;
 
-    if (flash->magic == CONFIG_MAGIC && flash->wheel_range != 0xFFFF) {
+    if (Config_IsValid(flash)) {
         memcpy(&g_cfg, flash, sizeof(WheelConfig_t));
+        Config_Sanitize(&g_cfg);
     } else {
         Config_Defaults();
     }
@@ -81,6 +110,11 @@ void Config_Load(void)
 uint8_t Config_Save(void)
 {
     HAL_StatusTypeDef status;
+    uint32_t words = (sizeof(WheelConfig_t) + 3U) / 4U;
+    uint32_t staging[words];
+
+    memset(staging, 0, sizeof(staging));
+    memcpy(staging, &g_cfg, sizeof(WheelConfig_t));
 
     Motor_Stop();
     Failsafe_KickWDT();
@@ -99,19 +133,23 @@ uint8_t Config_Save(void)
         return 0;
     }
 
-    uint32_t addr  = CONFIG_FLASH_ADDR;
-    uint32_t *src  = (uint32_t*)&g_cfg;
-    uint32_t words = (sizeof(WheelConfig_t) + 3) / 4;
+    Failsafe_KickWDT();
 
+    uint32_t addr = CONFIG_FLASH_ADDR;
     for (uint32_t i = 0; i < words; i++) {
-        status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, src[i]);
+        status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, staging[i]);
         if (status != HAL_OK) {
             HAL_FLASH_Lock();
             return 0;
         }
-        addr += 4;
+        addr += 4U;
     }
 
     HAL_FLASH_Lock();
+
+    if (memcmp((const void *)CONFIG_FLASH_ADDR, &g_cfg, sizeof(WheelConfig_t)) != 0) {
+        return 0;
+    }
+
     return 1;
 }
