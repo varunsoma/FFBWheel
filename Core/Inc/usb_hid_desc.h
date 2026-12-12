@@ -14,8 +14,9 @@
 #define REPORT_ID_DEVICE_CTRL    0x08  /* PID Device Control (OUT)           */
 #define REPORT_ID_DEVICE_GAIN    0x09  /* PID Device Gain (OUT)              */
 #define REPORT_ID_CREATE_EFFECT  0x0A  /* PID Create New Effect (FEATURE)    */
-#define REPORT_ID_BLOCK_LOAD     0x0B  /* PID Block Load Report (IN)         */
+#define REPORT_ID_BLOCK_LOAD     0x0B  /* PID Block Load Report (FEATURE IN) */
 #define REPORT_ID_PID_STATE      0x0C  /* PID State Report (IN)              */
+#define REPORT_ID_PID_POOL       0x0D  /* PID Pool Report (FEATURE IN)       */
 
 /* ── Input Report (sent to PC) ───────────────────────────────────────────── */
 typedef struct __attribute__((packed)) {
@@ -28,11 +29,34 @@ typedef struct __attribute__((packed)) {
     uint8_t  gear;          /* 0=N 1-6=gears 7=R                            */
 } HID_InputReport_t;
 
+/* ── PID Feature Reports (EP0 control transfers) ─────────────────────────── */
+typedef struct __attribute__((packed)) {
+    uint8_t  report_id;     /* REPORT_ID_CREATE_EFFECT (0x0A)               */
+    uint8_t  effect_type;   /* PID usage 0x24..0x31                          */
+    uint16_t byte_count;    /* Parameter block byte count (optional)         */
+} PID_CreateEffectFeature_t;
+
+/* Block load response (sent back to PC after CreateNewEffect) */
+typedef struct __attribute__((packed)) {
+    uint8_t  report_id;          /* REPORT_ID_BLOCK_LOAD (0x0B)             */
+    uint8_t  effect_block_index; /* 1..FFB_MAX_EFFECTS, 0 if failed          */
+    uint8_t  load_status;        /* 1=Success, 2=Full, 3=Error              */
+    uint16_t ram_pool_avail;     /* Free effect slots / bytes available       */
+} PID_BlockLoad_t;
+
+/* PID Pool feature report (IN feature 0x0D) */
+typedef struct __attribute__((packed)) {
+    uint8_t  report_id;          /* REPORT_ID_PID_POOL (0x0D)               */
+    uint16_t ram_pool_size;      /* Total pool capacity                       */
+    uint8_t  max_simultaneous;   /* Max simultaneous effects                  */
+    uint8_t  memory_management;  /* Bit 0: Device Managed Pool (1)            */
+} PID_PoolReport_t;
+
 /* ── PID Out Reports (received from PC / game) ───────────────────────────── */
 typedef struct __attribute__((packed)) {
     uint8_t  report_id;
     uint8_t  effect_block_index;   /* 1-based slot number                   */
-    uint8_t  effect_type;          /* ET_* constants                        */
+    uint8_t  effect_type;          /* PID effect type usage (0x24..0x31)    */
     uint16_t duration;             /* ms, 0xFFFF = infinite                 */
     uint16_t trigger_repeat_int;
     uint16_t sample_period;
@@ -96,14 +120,6 @@ typedef struct __attribute__((packed)) {
     uint8_t  device_gain;  /* 0-255                                         */
 } PID_DeviceGain_t;
 
-/* Block load response (sent back to PC after CreateNewEffect) */
-typedef struct __attribute__((packed)) {
-    uint8_t  report_id;    /* REPORT_ID_BLOCK_LOAD                          */
-    uint8_t  effect_block_index;
-    uint8_t  load_status;  /* 1=Success 2=Full 3=Error                     */
-    uint16_t ram_pool_avail;
-} PID_BlockLoad_t;
-
 /* PID State (sent periodically to PC) */
 typedef struct __attribute__((packed)) {
     uint8_t  report_id;    /* REPORT_ID_PID_STATE                           */
@@ -121,6 +137,7 @@ typedef struct __attribute__((packed)) {
 extern const uint8_t HID_ReportDescriptor[];
 extern const uint16_t HID_ReportDescriptorSize;
 
-#define HID_REPORT_DESC_SIZE  740U
+/* Computed at compile time from HID_ReportDescriptor in usb_hid_desc.c */
+#define HID_REPORT_DESC_SIZE  HID_ReportDescriptorSize
 
 #endif /* USB_HID_DESC_H */
