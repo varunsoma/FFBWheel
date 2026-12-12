@@ -13,15 +13,31 @@ uint8_t g_ffb_enabled     = 1;
 static FFB_Effect_t s_effects[FFB_MAX_EFFECTS];
 
 static PID_BlockLoad_t s_block_load = {
-    .report_id      = REPORT_ID_BLOCK_LOAD,
-    .load_status    = 1,
-    .ram_pool_avail = 0xFF
+    .report_id          = REPORT_ID_BLOCK_LOAD,
+    .effect_block_index = 0,
+    .load_status        = 1,
+    .ram_pool_avail     = FFB_MAX_EFFECTS
 };
+
+static uint16_t count_free_slots(void)
+{
+    uint16_t free_count = 0;
+    for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
+        if (s_effects[i].state == FFB_STATE_FREE) {
+            free_count++;
+        }
+    }
+    return free_count;
+}
 
 /* ── Init ────────────────────────────────────────────────────────────────── */
 void FFB_Init(void)
 {
     memset(s_effects, 0, sizeof(s_effects));
+    s_block_load.report_id          = REPORT_ID_BLOCK_LOAD;
+    s_block_load.effect_block_index = 0;
+    s_block_load.load_status        = 1;
+    s_block_load.ram_pool_avail     = FFB_MAX_EFFECTS;
 }
 
 /* ── Slot management ─────────────────────────────────────────────────────── */
@@ -72,6 +88,23 @@ static uint8_t map_et(uint8_t pid_et)
     }
 }
 
+void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report)
+{
+    if (!out_report) return;
+    s_block_load.report_id      = REPORT_ID_BLOCK_LOAD;
+    s_block_load.ram_pool_avail = count_free_slots();
+    *out_report = s_block_load;
+}
+
+void FFB_GetPidPoolReport(PID_PoolReport_t *out_report)
+{
+    if (!out_report) return;
+    out_report->report_id         = REPORT_ID_PID_POOL;
+    out_report->ram_pool_size     = FFB_MAX_EFFECTS;
+    out_report->max_simultaneous  = FFB_MAX_EFFECTS;
+    out_report->memory_management = 1; /* Device Managed Pool */
+}
+
 /* ── Process incoming PID report ─────────────────────────────────────────── */
 void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
 {
@@ -80,13 +113,16 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
     case REPORT_ID_CREATE_EFFECT: {
         if (len < 2) break;
         int8_t idx = FFB_AllocEffect();
+        s_block_load.report_id = REPORT_ID_BLOCK_LOAD;
         if (idx >= 0) {
             s_effects[idx].type = map_et(data[1]);
             s_block_load.effect_block_index = (uint8_t)(idx + 1);
-            s_block_load.load_status = 1;
+            s_block_load.load_status = 1; /* Success */
         } else {
-            s_block_load.load_status = 2;
+            s_block_load.effect_block_index = 0;
+            s_block_load.load_status = 2; /* Full */
         }
+        s_block_load.ram_pool_avail = count_free_slots();
         break;
     }
     case REPORT_ID_SET_EFFECT: {
