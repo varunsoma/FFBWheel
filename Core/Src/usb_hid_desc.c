@@ -6,13 +6,6 @@
  * Follows USB HID Usage Tables v1.12 for:
  *   - Generic Desktop (0x01) — axes and buttons
  *   - Physical Interface Device / PID (0x0F) — DirectInput FFB effects
- *
- * This descriptor makes Windows recognize the device as a steering wheel
- * with full DirectInput force feedback support (Spring, Damper, Friction,
- * Constant Force, Inertia, and periodic effects).
- *
- * Do NOT modify this descriptor unless you know exactly what you are doing.
- * Any mistake here breaks FFB recognition in Windows entirely.
  */
 
 const uint8_t HID_ReportDescriptor[] = {
@@ -107,7 +100,31 @@ const uint8_t HID_ReportDescriptor[] = {
     0x81, 0x02,
     0xC0,               /*   End Collection (PID State)                      */
 
-    /* ── Create New Effect (Feature) ────────────────────────────────────── */
+    /* ── PID Pool Feature Report (ID 0x0D) ──────────────────────────────── */
+    0x09, 0x7F,         /*   Usage (PID Pool Report)                         */
+    0xA1, 0x02,         /*   Collection (Logical)                            */
+    0x85, 0x0D,         /*     Report ID (13) — PID Pool                     */
+    0x09, 0x80,         /*     Usage (RAM Pool Size)                         */
+    0x15, 0x00,
+    0x27, 0xFF, 0xFF, 0x00, 0x00,
+    0x75, 0x10,         /*     Report Size (16)                              */
+    0x95, 0x01,
+    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+    0x09, 0x83,         /*     Usage (Simultaneous Effects Max)              */
+    0x15, 0x01,
+    0x25, 0x08,         /*     Max 8 simultaneous effects                    */
+    0x75, 0x08,         /*     Report Size (8)                               */
+    0x95, 0x01,
+    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+    0x09, 0xA9,         /*     Usage (Pool Alignment / Device Managed Pool)  */
+    0x15, 0x00,
+    0x25, 0x01,
+    0x75, 0x08,         /*     Report Size (8)                               */
+    0x95, 0x01,
+    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+    0xC0,               /*   End Collection (PID Pool)                       */
+
+    /* ── Create New Effect (Feature ID 0x0A) ────────────────────────────── */
     0x09, 0xAB,         /*   Usage (Create New Effect)                       */
     0xA1, 0x02,
     0x85, 0x0A,         /*     Report ID (10)                                */
@@ -135,12 +152,12 @@ const uint8_t HID_ReportDescriptor[] = {
     0xB1, 0x02,
     0xC0,
 
-    /* ── Block Load (IN Feature) ─────────────────────────────────────────── */
+    /* ── Block Load (IN Feature ID 0x0B) ────────────────────────────────── */
     0x09, 0x89,         /*   Usage (Block Load Report)                       */
     0xA1, 0x02,
     0x85, 0x0B,         /*     Report ID (11)                                */
     0x09, 0x22,         /*     Usage (Effect Block Index)                    */
-    0x15, 0x01,
+    0x15, 0x00,         /*     0 = invalid/unallocated, 1..8 = slot          */
     0x25, 0x08,
     0x75, 0x08,
     0x95, 0x01,
@@ -159,7 +176,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0xB1, 0x02,
     0xC0,
 
-    /* ── Set Effect Output Report ────────────────────────────────────────── */
+    /* ── Set Effect Output Report (ID 0x02) ──────────────────────────────── */
     0x09, 0x21,         /*   Usage (Set Effect Report)                       */
     0xA1, 0x02,
     0x85, 0x02,         /*     Report ID (2)                                 */
@@ -215,7 +232,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0xC0,
     0xC0,
 
-    /* ── Set Envelope Output Report ──────────────────────────────────────── */
+    /* ── Set Envelope Output Report (ID 0x03) ────────────────────────────── */
     0x09, 0x5A,         /*   Usage (Set Envelope Report)                     */
     0xA1, 0x02,
     0x85, 0x03,         /*     Report ID (3)                                 */
@@ -232,7 +249,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0x75, 0x10, 0x95, 0x02, 0x91, 0x02,
     0xC0,
 
-    /* ── Set Condition Output Report ─────────────────────────────────────── */
+    /* ── Set Condition Output Report (ID 0x04) ───────────────────────────── */
     0x09, 0x5F,         /*   Usage (Set Condition Report)                    */
     0xA1, 0x02,
     0x85, 0x04,         /*     Report ID (4)                                 */
@@ -261,7 +278,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
     0xC0,
 
-    /* ── Set Periodic Output Report ──────────────────────────────────────── */
+    /* ── Set Periodic Output Report (ID 0x05) ────────────────────────────── */
     0x09, 0x6E,         /*   Usage (Set Periodic Report)                     */
     0xA1, 0x02,
     0x85, 0x05,         /*     Report ID (5)                                 */
@@ -284,18 +301,18 @@ const uint8_t HID_ReportDescriptor[] = {
     0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
     0xC0,
 
-    /* ── Set Constant Force Output Report ────────────────────────────────── */
+    /* ── Set Constant Force Output Report (ID 0x06) ──────────────────────── */
     0x09, 0x73,         /*   Usage (Set Constant Force Report)               */
     0xA1, 0x02,
     0x85, 0x06,         /*     Report ID (6)                                 */
     0x09, 0x22, 0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
-    0x09, 0x74,         /*     Usage (Magnitude)                             */
-    0x16, 0xF0, 0xD8,
-    0x26, 0x10, 0x27,
+    0x09, 0x70,         /*     Usage (Magnitude — PID usage 0x70)            */
+    0x16, 0xF0, 0xD8,   /*     -10000                                        */
+    0x26, 0x10, 0x27,   /*     +10000                                        */
     0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
     0xC0,
 
-    /* ── Effect Operation Output Report ──────────────────────────────────── */
+    /* ── Effect Operation Output Report (ID 0x07) ────────────────────────── */
     0x09, 0x77,         /*   Usage (Effect Operation Report)                 */
     0xA1, 0x02,
     0x85, 0x07,         /*     Report ID (7)                                 */
@@ -309,7 +326,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
     0xC0,
 
-    /* ── Device Control Output Report ───────────────────────────────────── */
+    /* ── Device Control Output Report (ID 0x08) ─────────────────────────── */
     0x09, 0x96,         /*   Usage (PID Device Control)                      */
     0xA1, 0x02,
     0x85, 0x08,         /*     Report ID (8)                                 */
@@ -322,7 +339,7 @@ const uint8_t HID_ReportDescriptor[] = {
     0x15, 0x01, 0x25, 0x06, 0x75, 0x08, 0x95, 0x01, 0x91, 0x00,
     0xC0,
 
-    /* ── Device Gain Output Report ───────────────────────────────────────── */
+    /* ── Device Gain Output Report (ID 0x09) ─────────────────────────────── */
     0x09, 0x7D,         /*   Usage (Device Gain Report)                      */
     0xA1, 0x02,
     0x85, 0x09,         /*     Report ID (9)                                 */
