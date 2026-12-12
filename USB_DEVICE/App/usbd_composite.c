@@ -53,7 +53,7 @@ static uint8_t s_hid_feat_tx_buf[32];
 static volatile uint8_t  s_hid_feat_rx_pending = 0;
 static volatile uint16_t s_hid_feat_rx_len     = 0;
 
-#define CDC_TX_BUF_SIZE  512
+#define CDC_TX_BUF_SIZE  1024U
 static uint8_t s_cdc_tx_buf[CDC_TX_BUF_SIZE];
 
 static USBD_CDC_LineCodingTypeDef s_line_coding = { 115200, 0, 0, 8 };
@@ -332,6 +332,7 @@ uint8_t CDC_IsConnected(void)
    Prevents FIFO overflow when no app has the port open.                   */
 uint8_t CDC_Transmit_FS(uint8_t *Buf, uint16_t Len)
 {
+    if (Buf == NULL) return USBD_FAIL;
     if (!s_cdc_dtr) return USBD_FAIL;          /* port not open — don't fill FIFO */
     if (s_cdc_tx_busy) return USBD_BUSY;
     if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED) return USBD_FAIL;
