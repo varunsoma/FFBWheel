@@ -4,6 +4,8 @@
 #include "stm32f4xx_hal.h"
 #include <string.h>
 
+#define STEER_MIN_SPAN  128U   /* smallest believable min..max span, in ADC counts */
+
 WheelConfig_t g_cfg;
 
 static uint8_t Config_IsValid(const WheelConfig_t *cfg)
@@ -12,8 +14,8 @@ static uint8_t Config_IsValid(const WheelConfig_t *cfg)
     if (cfg->magic != CONFIG_MAGIC) return 0;
     if (cfg->wheel_range == 0 || cfg->wheel_range == 0xFFFF || cfg->wheel_range > 2160) return 0;
     if (cfg->ffb_strength > 200) return 0;
-    if (cfg->spring_gain > 500 || cfg->damper_gain > 500 ||
-        cfg->friction_gain > 500 || cfg->inertia_gain > 500) return 0;
+    /* The gain fields are uint8_t, so range checks above 255 can never trigger;
+       the magic number already rejects erased (0xFF) flash. */
     return 1;
 }
 
@@ -28,10 +30,18 @@ static void Config_Sanitize(WheelConfig_t *cfg)
     if (cfg->max_torque == 0 || cfg->max_torque > 100) {
         cfg->max_torque = DEFAULT_MAX_TORQUE;
     }
-    if (cfg->spring_gain > 300)   cfg->spring_gain   = DEFAULT_SPRING_GAIN;
-    if (cfg->damper_gain > 300)   cfg->damper_gain   = DEFAULT_DAMPER_GAIN;
-    if (cfg->friction_gain > 300) cfg->friction_gain = DEFAULT_FRICTION_GAIN;
-    if (cfg->inertia_gain > 300)  cfg->inertia_gain  = DEFAULT_INERTIA_GAIN;
+
+    /* Steering calibration must be an ordered range (min < centre < max) with a usable span.
+       Otherwise the angle calculation saturates: e.g. min=2048, centre=2033, max=2062 pins the
+       angle at a fixed value no matter how far the wheel really turned. Fall back to the
+       full ADC range if the stored values are unusable. */
+    if (cfg->steer_max > ADC_MAX ||
+        !(cfg->steer_min < cfg->steer_center && cfg->steer_center < cfg->steer_max) ||
+        (uint16_t)(cfg->steer_max - cfg->steer_min) < STEER_MIN_SPAN) {
+        cfg->steer_min    = 0;
+        cfg->steer_center = ADC_MAX / 2;
+        cfg->steer_max    = ADC_MAX;
+    }
 }
 
 /* ── Factory defaults ────────────────────────────────────────────────────── */

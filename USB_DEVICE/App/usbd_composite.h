@@ -25,7 +25,8 @@
 
 /* ── Config descriptor size ──────────────────────────────────────────────── */
 /* 9+8+9+5+5+4+5+7+9+7+7+9+9+7+7 = 116 bytes */
-#define COMPOSITE_CFGDESC_SIZE  116U
+#define COMPOSITE_CFGDESC_SIZE  107U   /* total bytes of USBD_COMPOSITE_CfgDesc (checked by _Static_assert) */
+#define COMPOSITE_HID_DESC_OFFSET  84U /* offset of the 9-byte HID class descriptor inside it */
 
 /* ── Class object ────────────────────────────────────────────────────────── */
 extern USBD_ClassTypeDef USBD_COMPOSITE;

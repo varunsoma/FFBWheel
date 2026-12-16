@@ -7,7 +7,7 @@
 /* Maximum simultaneous FFB effects DirectInput can load */
 #define FFB_MAX_EFFECTS  8
 
-/* Effect type IDs matching PID HID usage values */
+/* Internal effect type IDs (the host's PID_ET_* values are translated by map_et()) */
 #define FFB_ET_NONE           0x00
 #define FFB_ET_CONSTANT       0x01
 #define FFB_ET_SPRING         0x02
@@ -39,6 +39,7 @@ typedef struct {
     uint32_t duration_ms;
     uint32_t start_ms;        /* HAL_GetTick() when effect started           */
     uint16_t phase;           /* Periodic: phase offset                      */
+    uint8_t  gain;            /* Per-effect gain 0..255 (Set Effect report)  */
 } FFB_Effect_t;
 
 /* Initialise FFB effect table */
@@ -50,6 +51,7 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len);
 /* Fill PID Block Load / Pool reports for class GET_REPORT requests */
 void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report);
 void FFB_GetPidPoolReport(PID_PoolReport_t *out_report);
+void FFB_GetPidStateReport(PID_State_t *out_report);
 
 /* Calculate and return combined motor torque for current wheel state.
    wheel_angle_deg: current steering angle in degrees

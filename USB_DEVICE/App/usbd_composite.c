@@ -68,7 +68,7 @@ static volatile uint32_t s_cdc_dtr_tick = 0;
 static volatile uint8_t s_cdc_dtr = 0;
 
 /* ── Configuration descriptor ───────────────────────────────────────────── */
-static uint8_t USBD_COMPOSITE_CfgDesc[COMPOSITE_CFGDESC_SIZE] = {
+static uint8_t USBD_COMPOSITE_CfgDesc[] = {
     0x09, 0x02,
     LOBYTE(COMPOSITE_CFGDESC_SIZE), HIBYTE(COMPOSITE_CFGDESC_SIZE),
     0x03, 0x01, 0x00, 0xC0, 0x32,
@@ -88,6 +88,10 @@ static uint8_t USBD_COMPOSITE_CfgDesc[COMPOSITE_CFGDESC_SIZE] = {
     0x07, 0x05, HID_IN_EP,  0x03, HID_IN_EP_SIZE,  0x00, HID_FS_BINTERVAL,
     0x07, 0x05, HID_OUT_EP, 0x03, HID_OUT_EP_SIZE, 0x00, HID_FS_BINTERVAL,
 };
+
+/* wTotalLength is sent to the host, so it must equal the real size of the table above. */
+_Static_assert(sizeof(USBD_COMPOSITE_CfgDesc) == COMPOSITE_CFGDESC_SIZE,
+               "COMPOSITE_CFGDESC_SIZE does not match USBD_COMPOSITE_CfgDesc");
 
 static uint8_t USBD_DeviceQualifierDesc[USB_LEN_DEV_QUALIFIER_DESC] = {
     USB_LEN_DEV_QUALIFIER_DESC, USB_DESC_TYPE_DEVICE_QUALIFIER,
@@ -146,6 +150,14 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
             uint8_t report_id   = LOBYTE(req->wValue);
 
             if (req->bRequest == HID_REQ_GET_REPORT) {
+                if (report_type == HID_REPORT_TYPE_INPUT && report_id == REPORT_ID_PID_STATE) {
+                    PID_State_t st;
+                    FFB_GetPidStateReport(&st);
+                    uint16_t copy_len = MIN(req->wLength, sizeof(st));
+                    memcpy(s_hid_feat_tx_buf, &st, copy_len);
+                    USBD_CtlSendData(pdev, s_hid_feat_tx_buf, copy_len);
+                    return USBD_OK;
+                }
                 if (report_type == HID_REPORT_TYPE_FEATURE) {
                     if (report_id == REPORT_ID_BLOCK_LOAD) {
                         PID_BlockLoad_t bl;
@@ -176,7 +188,8 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
 
             if (req->bRequest == HID_REQ_SET_REPORT) {
                 uint16_t rx_len = MIN(req->wLength, sizeof(s_hid_feat_rx_buf));
-                if (report_type == HID_REPORT_TYPE_FEATURE && rx_len > 0) {
+                if ((report_type == HID_REPORT_TYPE_FEATURE ||
+                     report_type == HID_REPORT_TYPE_OUTPUT) && rx_len > 0) {
                     s_hid_feat_rx_pending = 1;
                     s_hid_feat_rx_len     = rx_len;
                     USBD_CtlPrepareRx(pdev, s_hid_feat_rx_buf, rx_len);
@@ -199,8 +212,8 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
                     USBD_CtlSendData(pdev, (uint8_t *)HID_ReportDescriptor,
                                      MIN(HID_REPORT_DESC_SIZE, req->wLength));
                 } else if ((req->wValue >> 8) == 0x21) {
-                    /* HID class descriptor starts at byte 91 of USBD_COMPOSITE_CfgDesc */
-                    USBD_CtlSendData(pdev, &USBD_COMPOSITE_CfgDesc[91], MIN(9U, req->wLength));
+                    /* HID class descriptor inside USBD_COMPOSITE_CfgDesc */
+                    USBD_CtlSendData(pdev, &USBD_COMPOSITE_CfgDesc[COMPOSITE_HID_DESC_OFFSET], MIN(9U, req->wLength));
                 } else {
                     USBD_CtlError(pdev, req); return USBD_FAIL;
                 }

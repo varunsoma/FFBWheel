@@ -77,7 +77,8 @@
 /*---------- -----------*/
 #define USBD_CUSTOMHID_OUTREPORT_BUF_SIZE     64U
 /*---------- -----------*/
-#define USBD_CUSTOM_HID_REPORT_DESC_SIZE     HID_ReportDescriptorSize
+#include "usb_hid_desc_size.h"   /* HID_REPORT_DESC_SIZE: compile-time constant, generated with the descriptor */
+#define USBD_CUSTOM_HID_REPORT_DESC_SIZE     HID_REPORT_DESC_SIZE
 /*---------- -----------*/
 #define CUSTOM_HID_FS_BINTERVAL     0x5U
 

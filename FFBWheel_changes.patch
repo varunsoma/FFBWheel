@@ -1,0 +1,2015 @@
+diff --git a/.cproject b/.cproject
+index abcd6c9..827dcf5 100644
+--- a/.cproject
++++ b/.cproject
+@@ -136,6 +136,7 @@
+ 									<listOptionValue builtIn="false" value="../USB_DEVICE/Target"/>
+ 									<listOptionValue builtIn="false" value="../Middlewares/ST/STM32_USB_Device_Library/Core/Inc"/>
+ 									<listOptionValue builtIn="false" value="../Middlewares/ST/STM32_USB_Device_Library/Class/CustomHID/Inc"/>
++									<listOptionValue builtIn="false" value="../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc"/>
+ 								</option>
+ 								<inputType id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.1117797015" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c"/>
+ 							</tool>
+diff --git a/Core/Inc/ffb_engine.h b/Core/Inc/ffb_engine.h
+index 1f983ae..7c38320 100644
+--- a/Core/Inc/ffb_engine.h
++++ b/Core/Inc/ffb_engine.h
+@@ -7,7 +7,7 @@
+ /* Maximum simultaneous FFB effects DirectInput can load */
+ #define FFB_MAX_EFFECTS  8
+ 
+-/* Effect type IDs matching PID HID usage values */
++/* Internal effect type IDs (the host's PID_ET_* values are translated by map_et()) */
+ #define FFB_ET_NONE           0x00
+ #define FFB_ET_CONSTANT       0x01
+ #define FFB_ET_SPRING         0x02
+@@ -39,6 +39,7 @@ typedef struct {
+     uint32_t duration_ms;
+     uint32_t start_ms;        /* HAL_GetTick() when effect started           */
+     uint16_t phase;           /* Periodic: phase offset                      */
++    uint8_t  gain;            /* Per-effect gain 0..255 (Set Effect report)  */
+ } FFB_Effect_t;
+ 
+ /* Initialise FFB effect table */
+@@ -50,6 +51,7 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len);
+ /* Fill PID Block Load / Pool reports for class GET_REPORT requests */
+ void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report);
+ void FFB_GetPidPoolReport(PID_PoolReport_t *out_report);
++void FFB_GetPidStateReport(PID_State_t *out_report);
+ 
+ /* Calculate and return combined motor torque for current wheel state.
+    wheel_angle_deg: current steering angle in degrees
+diff --git a/Core/Inc/usb_hid_desc.h b/Core/Inc/usb_hid_desc.h
+index 519273e..0f728ca 100644
+--- a/Core/Inc/usb_hid_desc.h
++++ b/Core/Inc/usb_hid_desc.h
+@@ -2,6 +2,7 @@
+ #define USB_HID_DESC_H
+ 
+ #include <stdint.h>
++#include "usb_hid_desc_size.h"   /* HID_REPORT_DESC_SIZE - generated together with usb_hid_desc.c */
+ 
+ /* ── Report IDs ──────────────────────────────────────────────────────────── */
+ #define REPORT_ID_INPUT          0x01  /* Gamepad axes + buttons (IN)        */
+@@ -17,6 +18,37 @@
+ #define REPORT_ID_BLOCK_LOAD     0x0B  /* PID Block Load Report (FEATURE IN) */
+ #define REPORT_ID_PID_STATE      0x0C  /* PID State Report (IN)              */
+ #define REPORT_ID_PID_POOL       0x0D  /* PID Pool Report (FEATURE IN)       */
++#define REPORT_ID_BLOCK_FREE     0x0E  /* PID Block Free (OUT)               */
++
++/* ── "Array" selector values ─────────────────────────────────────────────────
++ * HID array fields carry the 1-based POSITION of the chosen usage in the
++ * descriptor's usage list (see usb_hid_desc.c), not the usage code itself.   */
++#define PID_ET_CONSTANT   1
++#define PID_ET_SQUARE     2
++#define PID_ET_SINE       3
++#define PID_ET_TRIANGLE   4
++#define PID_ET_SPRING     5
++#define PID_ET_DAMPER     6
++#define PID_ET_INERTIA    7
++#define PID_ET_FRICTION   8
++
++#define PID_OP_START       1
++#define PID_OP_START_SOLO  2
++#define PID_OP_STOP        3
++
++#define PID_DC_ENABLE_ACTUATORS   1
++#define PID_DC_DISABLE_ACTUATORS  2
++#define PID_DC_STOP_ALL_EFFECTS   3
++#define PID_DC_DEVICE_RESET       4
++#define PID_DC_DEVICE_PAUSE       5
++#define PID_DC_DEVICE_CONTINUE    6
++
++#define PID_LOAD_SUCCESS  1
++#define PID_LOAD_FULL     2
++#define PID_LOAD_ERROR    3
++
++/* Durations/periods use 1 ms units; this value (the descriptor's logical maximum) means "infinite". */
++#define PID_DURATION_INFINITE  0x7FFFU
+ 
+ /* ── Input Report (sent to PC) ───────────────────────────────────────────── */
+ typedef struct __attribute__((packed)) {
+@@ -29,19 +61,27 @@ typedef struct __attribute__((packed)) {
+     uint8_t  gear;          /* 0=N 1-6=gears 7=R                            */
+ } HID_InputReport_t;
+ 
++/* PID State Report (input, REPORT_ID_PID_STATE) */
++typedef struct __attribute__((packed)) {
++    uint8_t  report_id;
++    uint8_t  flags;         /* bit0 paused, bit1 actuators enabled, bit2 safety switch,
++                               bit3 actuator override, bit4 actuator power          */
++    uint8_t  playing_ebi;   /* bit0 effect playing, bits1..7 effect block index     */
++} PID_State_t;
++
+ /* ── PID Feature Reports (EP0 control transfers) ─────────────────────────── */
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;     /* REPORT_ID_CREATE_EFFECT (0x0A)               */
+-    uint8_t  effect_type;   /* PID usage 0x24..0x31                          */
+-    uint16_t byte_count;    /* Parameter block byte count (optional)         */
++    uint8_t  effect_type;   /* PID_ET_* (position in the effect type list)   */
++    uint16_t byte_count;    /* 10 bits used: parameter block size            */
+ } PID_CreateEffectFeature_t;
+ 
+-/* Block load response (sent back to PC after CreateNewEffect) */
++/* Block load response (read back by the PC after Create New Effect) */
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;          /* REPORT_ID_BLOCK_LOAD (0x0B)             */
+     uint8_t  effect_block_index; /* 1..FFB_MAX_EFFECTS, 0 if failed          */
+-    uint8_t  load_status;        /* 1=Success, 2=Full, 3=Error              */
+-    uint16_t ram_pool_avail;     /* Free effect slots / bytes available       */
++    uint8_t  load_status;        /* PID_LOAD_SUCCESS / FULL / ERROR           */
++    uint16_t ram_pool_avail;     /* Free effect slots                         */
+ } PID_BlockLoad_t;
+ 
+ /* PID Pool feature report (IN feature 0x0D) */
+@@ -49,95 +89,100 @@ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;          /* REPORT_ID_PID_POOL (0x0D)               */
+     uint16_t ram_pool_size;      /* Total pool capacity                       */
+     uint8_t  max_simultaneous;   /* Max simultaneous effects                  */
+-    uint8_t  memory_management;  /* Bit 0: Device Managed Pool (1)            */
++    uint8_t  memory_management;  /* bit0: device managed pool, bit1: shared parameter blocks */
+ } PID_PoolReport_t;
+ 
+ /* ── PID Out Reports (received from PC / game) ───────────────────────────── */
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;   /* 1-based slot number                   */
+-    uint8_t  effect_type;          /* PID effect type usage (0x24..0x31)    */
+-    uint16_t duration;             /* ms, 0xFFFF = infinite                 */
+-    uint16_t trigger_repeat_int;
+-    uint16_t sample_period;
+-    uint8_t  gain;                 /* 0-255                                 */
++    uint8_t  effect_type;          /* PID_ET_* position                     */
++    uint16_t duration;             /* ms, >= PID_DURATION_INFINITE = infinite */
++    uint16_t trigger_repeat_int;   /* ms                                    */
++    uint16_t sample_period;        /* ms                                    */
++    uint8_t  gain;                 /* 0..255                                */
+     uint8_t  trigger_button;
+-    uint8_t  axes_enable;
+-    uint8_t  direction_enable;
+-    int16_t  direction;
++    uint8_t  axes_dir_enable;      /* bit0 X enable, bit1 Y enable, bit2 direction enable */
++    uint16_t direction[2];         /* 0..35999 (0.01 deg), per axis         */
+ } PID_SetEffect_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;
+-    int16_t  attack_level;
+-    uint16_t attack_time;
+-    int16_t  fade_level;
+-    uint16_t fade_time;
++    uint16_t attack_level;         /* 0..10000                              */
++    uint16_t fade_level;           /* 0..10000                              */
++    uint16_t attack_time;          /* ms                                    */
++    uint16_t fade_time;            /* ms                                    */
+ } PID_SetEnvelope_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;
+-    uint8_t  param_block_offset;
+-    int16_t  cp_offset;
+-    int16_t  positive_coeff;
+-    int16_t  negative_coeff;
+-    uint16_t positive_sat;
+-    uint16_t negative_sat;
+-    uint16_t dead_band;
++    uint8_t  block_offsets;        /* bits0-3 parameter block offset (axis), bits4-7 type specific offsets */
++    int16_t  cp_offset;            /* -10000..10000                         */
++    int16_t  positive_coeff;       /* -10000..10000                         */
++    int16_t  negative_coeff;       /* -10000..10000                         */
++    uint16_t positive_saturation;  /* 0..10000                              */
++    uint16_t negative_saturation;  /* 0..10000                              */
++    uint16_t dead_band;            /* 0..10000                              */
+ } PID_SetCondition_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;
+-    int16_t  magnitude;
+-    int16_t  offset;
+-    uint16_t phase;
+-    uint16_t period;
++    uint16_t magnitude;            /* 0..10000                              */
++    int16_t  offset;               /* -10000..10000                         */
++    uint16_t phase;                /* 0..35999 (0.01 deg)                   */
++    uint16_t period;               /* ms                                    */
+ } PID_SetPeriodic_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;
+-    int16_t  magnitude;
++    int16_t  magnitude;            /* -10000..10000                         */
+ } PID_SetConstant_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+     uint8_t  effect_block_index;
+-    uint8_t  operation;    /* 1=Start 2=StartSolo 3=Stop                    */
++    uint8_t  operation;            /* PID_OP_*                              */
+     uint8_t  loop_count;
+ } PID_EffectOperation_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+-    uint8_t  control;      /* 1=Enable 2=Disable 4=Stop_all 8=Reset 16=Pause*/
++    uint8_t  control;              /* PID_DC_*                              */
+ } PID_DeviceControl_t;
+ 
+ typedef struct __attribute__((packed)) {
+     uint8_t  report_id;
+-    uint8_t  device_gain;  /* 0-255                                         */
++    uint8_t  gain;                 /* 0..255                                */
+ } PID_DeviceGain_t;
+ 
+-/* PID State (sent periodically to PC) */
+ typedef struct __attribute__((packed)) {
+-    uint8_t  report_id;    /* REPORT_ID_PID_STATE                           */
+-    uint8_t  device_paused      : 1;
+-    uint8_t  actuators_enabled  : 1;
+-    uint8_t  safety_switch      : 1;
+-    uint8_t  actuator_override  : 1;
+-    uint8_t  actuator_power     : 1;
+-    uint8_t  padding            : 3;
+-    uint8_t  effect_playing;
++    uint8_t  report_id;
+     uint8_t  effect_block_index;
+-} PID_State_t;
+-
+-/* ── HID Report Descriptor bytes (defined in usb_hid_desc.c) ─────────────── */
+-extern const uint8_t HID_ReportDescriptor[];
++} PID_BlockFree_t;
++
++/* The structs above MUST match the report sizes declared in usb_hid_desc.c
++   (byte counts include the report ID). */
++_Static_assert(sizeof(HID_InputReport_t)          == 11, "input report size");
++_Static_assert(sizeof(PID_State_t)                ==  3, "PID state size");
++_Static_assert(sizeof(PID_CreateEffectFeature_t)  ==  4, "create effect size");
++_Static_assert(sizeof(PID_BlockLoad_t)            ==  5, "block load size");
++_Static_assert(sizeof(PID_PoolReport_t)           ==  5, "pool report size");
++_Static_assert(sizeof(PID_SetEffect_t)            == 16, "set effect size");
++_Static_assert(sizeof(PID_SetEnvelope_t)          == 10, "set envelope size");
++_Static_assert(sizeof(PID_SetCondition_t)         == 15, "set condition size");
++_Static_assert(sizeof(PID_SetPeriodic_t)          == 10, "set periodic size");
++_Static_assert(sizeof(PID_SetConstant_t)          ==  4, "set constant size");
++_Static_assert(sizeof(PID_EffectOperation_t)      ==  4, "effect operation size");
++_Static_assert(sizeof(PID_DeviceControl_t)        ==  2, "device control size");
++_Static_assert(sizeof(PID_DeviceGain_t)           ==  2, "device gain size");
++_Static_assert(sizeof(PID_BlockFree_t)            ==  2, "block free size");
++
++/* ── HID report descriptor (usb_hid_desc.c) ──────────────────────────────── */
++extern const uint8_t  HID_ReportDescriptor[];
+ extern const uint16_t HID_ReportDescriptorSize;
+ 
+-/* Computed at compile time from HID_ReportDescriptor in usb_hid_desc.c */
+-#define HID_REPORT_DESC_SIZE  HID_ReportDescriptorSize
+-
+ #endif /* USB_HID_DESC_H */
+diff --git a/Core/Inc/usb_hid_desc_size.h b/Core/Inc/usb_hid_desc_size.h
+new file mode 100644
+index 0000000..2b49192
+--- /dev/null
++++ b/Core/Inc/usb_hid_desc_size.h
+@@ -0,0 +1,7 @@
++/* GENERATED by tools/gen_hid_desc.py - do not edit. */
++#ifndef USB_HID_DESC_SIZE_H
++#define USB_HID_DESC_SIZE_H
++
++#define HID_REPORT_DESC_SIZE  947U   /* bytes in HID_ReportDescriptor */
++
++#endif
+diff --git a/Core/Src/config.c b/Core/Src/config.c
+index 37a83ad..4675b37 100644
+--- a/Core/Src/config.c
++++ b/Core/Src/config.c
+@@ -4,6 +4,8 @@
+ #include "stm32f4xx_hal.h"
+ #include <string.h>
+ 
++#define STEER_MIN_SPAN  128U   /* smallest believable min..max span, in ADC counts */
++
+ WheelConfig_t g_cfg;
+ 
+ static uint8_t Config_IsValid(const WheelConfig_t *cfg)
+@@ -12,8 +14,8 @@ static uint8_t Config_IsValid(const WheelConfig_t *cfg)
+     if (cfg->magic != CONFIG_MAGIC) return 0;
+     if (cfg->wheel_range == 0 || cfg->wheel_range == 0xFFFF || cfg->wheel_range > 2160) return 0;
+     if (cfg->ffb_strength > 200) return 0;
+-    if (cfg->spring_gain > 500 || cfg->damper_gain > 500 ||
+-        cfg->friction_gain > 500 || cfg->inertia_gain > 500) return 0;
++    /* The gain fields are uint8_t, so range checks above 255 can never trigger;
++       the magic number already rejects erased (0xFF) flash. */
+     return 1;
+ }
+ 
+@@ -28,10 +30,18 @@ static void Config_Sanitize(WheelConfig_t *cfg)
+     if (cfg->max_torque == 0 || cfg->max_torque > 100) {
+         cfg->max_torque = DEFAULT_MAX_TORQUE;
+     }
+-    if (cfg->spring_gain > 300)   cfg->spring_gain   = DEFAULT_SPRING_GAIN;
+-    if (cfg->damper_gain > 300)   cfg->damper_gain   = DEFAULT_DAMPER_GAIN;
+-    if (cfg->friction_gain > 300) cfg->friction_gain = DEFAULT_FRICTION_GAIN;
+-    if (cfg->inertia_gain > 300)  cfg->inertia_gain  = DEFAULT_INERTIA_GAIN;
++
++    /* Steering calibration must be an ordered range (min < centre < max) with a usable span.
++       Otherwise the angle calculation saturates: e.g. min=2048, centre=2033, max=2062 pins the
++       angle at a fixed value no matter how far the wheel really turned. Fall back to the
++       full ADC range if the stored values are unusable. */
++    if (cfg->steer_max > ADC_MAX ||
++        !(cfg->steer_min < cfg->steer_center && cfg->steer_center < cfg->steer_max) ||
++        (uint16_t)(cfg->steer_max - cfg->steer_min) < STEER_MIN_SPAN) {
++        cfg->steer_min    = 0;
++        cfg->steer_center = ADC_MAX / 2;
++        cfg->steer_max    = ADC_MAX;
++    }
+ }
+ 
+ /* ── Factory defaults ────────────────────────────────────────────────────── */
+diff --git a/Core/Src/ffb_engine.c b/Core/Src/ffb_engine.c
+index 8b21b6e..5903261 100644
+--- a/Core/Src/ffb_engine.c
++++ b/Core/Src/ffb_engine.c
+@@ -10,12 +10,13 @@
+ uint8_t g_ffb_device_gain = 255;
+ uint8_t g_ffb_enabled     = 1;
+ 
++static uint8_t      s_paused = 0;          /* Device Control: pause/continue    */
+ static FFB_Effect_t s_effects[FFB_MAX_EFFECTS];
+ 
+ static PID_BlockLoad_t s_block_load = {
+     .report_id          = REPORT_ID_BLOCK_LOAD,
+     .effect_block_index = 0,
+-    .load_status        = 1,
++    .load_status        = PID_LOAD_SUCCESS,
+     .ram_pool_avail     = FFB_MAX_EFFECTS
+ };
+ 
+@@ -34,13 +35,21 @@ static uint16_t count_free_slots(void)
+ void FFB_Init(void)
+ {
+     memset(s_effects, 0, sizeof(s_effects));
++    s_paused = 0;
+     s_block_load.report_id          = REPORT_ID_BLOCK_LOAD;
+     s_block_load.effect_block_index = 0;
+-    s_block_load.load_status        = 1;
++    s_block_load.load_status        = PID_LOAD_SUCCESS;
+     s_block_load.ram_pool_avail     = FFB_MAX_EFFECTS;
+ }
+ 
+ /* ── Slot management ─────────────────────────────────────────────────────── */
++static void reset_slot(FFB_Effect_t *e)
++{
++    memset(e, 0, sizeof(*e));
++    e->state = FFB_STATE_ALLOCATED;
++    e->gain  = 255;
++}
++
+ int8_t FFB_AllocEffect(void)
+ {
+     uint32_t now = HAL_GetTick();
+@@ -48,46 +57,56 @@ int8_t FFB_AllocEffect(void)
+     for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
+         /* Accept a FREE slot immediately */
+         if (s_effects[i].state == FFB_STATE_FREE) {
+-            memset(&s_effects[i], 0, sizeof(FFB_Effect_t));
+-            s_effects[i].state = FFB_STATE_ALLOCATED;
++            reset_slot(&s_effects[i]);
+             return (int8_t)i;
+         }
++    }
+ 
+-        /* Also reclaim an ALLOCATED-but-expired slot.
+-           Without this, a game that allocates all 8 effects and lets them
+-           expire naturally will get "effect table full" on the next alloc. */
++    /* Table full: reclaim a slot whose effect has finished playing.
++       Without this, a game that never frees its effects would eventually
++       get "effect table full".                                            */
++    for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
+         if ((s_effects[i].state & FFB_STATE_PLAYING) &&
+             s_effects[i].duration_ms != 0xFFFFFFFF &&
+             (now - s_effects[i].start_ms) >= s_effects[i].duration_ms) {
+-            memset(&s_effects[i], 0, sizeof(FFB_Effect_t));
+-            s_effects[i].state = FFB_STATE_ALLOCATED;
++            reset_slot(&s_effects[i]);
+             return (int8_t)i;
+         }
+     }
+-    return -1;   /* all 8 slots genuinely in use */
++    return -1;   /* all slots genuinely in use */
+ }
+ 
+ void FFB_FreeEffect(uint8_t idx)
+ {
+     if (idx < FFB_MAX_EFFECTS)
+-        s_effects[idx].state = FFB_STATE_FREE;
++        memset(&s_effects[idx], 0, sizeof(FFB_Effect_t));   /* state = FFB_STATE_FREE */
+ }
+ 
++/* Effect Type is an HID *array* field: the host sends the 1-based position of
++   the chosen usage in the descriptor's list (PID_ET_*), not the usage code.  */
+ static uint8_t map_et(uint8_t pid_et)
+ {
+     switch (pid_et) {
+-        case 0x26: return FFB_ET_SPRING;
+-        case 0x27: return FFB_ET_DAMPER;
+-        case 0x28: return FFB_ET_INERTIA;
+-        case 0x29: return FFB_ET_FRICTION;
+-        case 0x24: return FFB_ET_CONSTANT;
+-        case 0x2F: return FFB_ET_SQUARE;
+-        case 0x30: return FFB_ET_SINE;
+-        case 0x31: return FFB_ET_TRIANGLE;
+-        default:   return FFB_ET_NONE;
++        case PID_ET_CONSTANT: return FFB_ET_CONSTANT;
++        case PID_ET_SQUARE:   return FFB_ET_SQUARE;
++        case PID_ET_SINE:     return FFB_ET_SINE;
++        case PID_ET_TRIANGLE: return FFB_ET_TRIANGLE;
++        case PID_ET_SPRING:   return FFB_ET_SPRING;
++        case PID_ET_DAMPER:   return FFB_ET_DAMPER;
++        case PID_ET_INERTIA:  return FFB_ET_INERTIA;
++        case PID_ET_FRICTION: return FFB_ET_FRICTION;
++        default:              return FFB_ET_NONE;
+     }
+ }
+ 
++/* Convert a 1-based Effect Block Index from a report into a slot index.
++   Returns -1 if out of range.                                            */
++static int slot_from_ebi(uint8_t ebi)
++{
++    if (ebi < 1 || ebi > FFB_MAX_EFFECTS) return -1;
++    return (int)ebi - 1;
++}
++
+ void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report)
+ {
+     if (!out_report) return;
+@@ -102,7 +121,22 @@ void FFB_GetPidPoolReport(PID_PoolReport_t *out_report)
+     out_report->report_id         = REPORT_ID_PID_POOL;
+     out_report->ram_pool_size     = FFB_MAX_EFFECTS;
+     out_report->max_simultaneous  = FFB_MAX_EFFECTS;
+-    out_report->memory_management = 1; /* Device Managed Pool */
++    out_report->memory_management = 0x01; /* bit0: Device Managed Pool */
++}
++
++void FFB_GetPidStateReport(PID_State_t *out_report)
++{
++    if (!out_report) return;
++    uint8_t playing = 0, ebi = 0;
++    for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
++        if (s_effects[i].state & FFB_STATE_PLAYING) { playing = 1; ebi = (uint8_t)(i + 1); break; }
++    }
++    out_report->report_id = REPORT_ID_PID_STATE;
++    out_report->flags     = (uint8_t)((s_paused ? 0x01 : 0) |
++                                      (g_ffb_enabled ? 0x02 : 0) |   /* actuators enabled */
++                                      0x04 |                          /* safety switch on  */
++                                      (g_ffb_enabled ? 0x10 : 0));    /* actuator power    */
++    out_report->playing_ebi = (uint8_t)((playing ? 0x01 : 0) | (ebi << 1));
+ }
+ 
+ /* ── Process incoming PID report ─────────────────────────────────────────── */
+@@ -112,102 +146,140 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
+ 
+     case REPORT_ID_CREATE_EFFECT: {
+         if (len < 2) break;
+-        int8_t idx = FFB_AllocEffect();
+         s_block_load.report_id = REPORT_ID_BLOCK_LOAD;
+-        if (idx >= 0) {
+-            s_effects[idx].type = map_et(data[1]);
+-            s_block_load.effect_block_index = (uint8_t)(idx + 1);
+-            s_block_load.load_status = 1; /* Success */
+-        } else {
++        uint8_t type = map_et(data[1]);
++        if (type == FFB_ET_NONE) {                 /* effect type we do not implement */
+             s_block_load.effect_block_index = 0;
+-            s_block_load.load_status = 2; /* Full */
++            s_block_load.load_status = PID_LOAD_ERROR;
++        } else {
++            int8_t idx = FFB_AllocEffect();
++            if (idx >= 0) {
++                s_effects[idx].type = type;
++                s_block_load.effect_block_index = (uint8_t)(idx + 1);
++                s_block_load.load_status = PID_LOAD_SUCCESS;
++            } else {
++                s_block_load.effect_block_index = 0;
++                s_block_load.load_status = PID_LOAD_FULL;
++            }
+         }
+         s_block_load.ram_pool_avail = count_free_slots();
+         break;
+     }
++
+     case REPORT_ID_SET_EFFECT: {
+         if (len < sizeof(PID_SetEffect_t)) break;
+-        PID_SetEffect_t *r = (PID_SetEffect_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
+-        s_effects[idx].type        = map_et(r->effect_type);
+-        s_effects[idx].duration_ms = (r->duration == 0xFFFF) ? 0xFFFFFFFF
+-                                     : (uint32_t)r->duration;
++        const PID_SetEffect_t *r = (const PID_SetEffect_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
++        FFB_Effect_t *e = &s_effects[idx];
++        if (e->state == FFB_STATE_FREE) reset_slot(e);      /* host skipped Create: be lenient */
++        uint8_t type = map_et(r->effect_type);
++        if (type != FFB_ET_NONE) e->type = type;
++        e->duration_ms = (r->duration >= PID_DURATION_INFINITE) ? 0xFFFFFFFF
++                                                                 : (uint32_t)r->duration;
++        e->gain = r->gain;
+         break;
+     }
++
+     case REPORT_ID_SET_CONDITION: {
+         if (len < sizeof(PID_SetCondition_t)) break;
+-        PID_SetCondition_t *r = (PID_SetCondition_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
+-        s_effects[idx].offset         = r->cp_offset;
+-        s_effects[idx].positive_coeff = r->positive_coeff;
+-        s_effects[idx].negative_coeff = r->negative_coeff;
+-        s_effects[idx].deadband       = r->dead_band;
++        const PID_SetCondition_t *r = (const PID_SetCondition_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
++        /* One report per axis; this is a single-axis wheel, so only axis 0 (X) counts. */
++        if ((r->block_offsets & 0x0F) != 0) break;
++        FFB_Effect_t *e = &s_effects[idx];
++        e->offset         = r->cp_offset;
++        e->positive_coeff = r->positive_coeff;
++        e->negative_coeff = r->negative_coeff;
++        e->deadband       = r->dead_band;
+         break;
+     }
++
+     case REPORT_ID_SET_CONSTANT: {
+         if (len < sizeof(PID_SetConstant_t)) break;
+-        PID_SetConstant_t *r = (PID_SetConstant_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
++        const PID_SetConstant_t *r = (const PID_SetConstant_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
+         s_effects[idx].magnitude = r->magnitude;
+         break;
+     }
++
+     case REPORT_ID_SET_PERIODIC: {
+         if (len < sizeof(PID_SetPeriodic_t)) break;
+-        PID_SetPeriodic_t *r = (PID_SetPeriodic_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
+-        s_effects[idx].magnitude = r->magnitude;
++        const PID_SetPeriodic_t *r = (const PID_SetPeriodic_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
++        s_effects[idx].magnitude = (int16_t)r->magnitude;
+         s_effects[idx].offset    = r->offset;
+         s_effects[idx].phase     = r->phase;
+         s_effects[idx].period_ms = r->period;
+         break;
+     }
++
+     case REPORT_ID_SET_ENVELOPE: {
+         if (len < sizeof(PID_SetEnvelope_t)) break;
+-        PID_SetEnvelope_t *r = (PID_SetEnvelope_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
+-        s_effects[idx].attack_level = r->attack_level;
+-        s_effects[idx].fade_level   = r->fade_level;
++        const PID_SetEnvelope_t *r = (const PID_SetEnvelope_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
++        s_effects[idx].attack_level = (int16_t)r->attack_level;
++        s_effects[idx].fade_level   = (int16_t)r->fade_level;
+         s_effects[idx].attack_time  = r->attack_time;
+         s_effects[idx].fade_time    = r->fade_time;
+         break;
+     }
++
+     case REPORT_ID_OPERATION: {
+         if (len < sizeof(PID_EffectOperation_t)) break;
+-        PID_EffectOperation_t *r = (PID_EffectOperation_t*)data;
+-        uint8_t idx = r->effect_block_index - 1;
+-        if (idx >= FFB_MAX_EFFECTS) break;
++        const PID_EffectOperation_t *r = (const PID_EffectOperation_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
+         switch (r->operation) {
+-            case 1: case 2:
+-                if (r->operation == 2)
++            case PID_OP_START:
++            case PID_OP_START_SOLO:
++                if (s_effects[idx].state == FFB_STATE_FREE) break;   /* never created */
++                if (r->operation == PID_OP_START_SOLO)
+                     for (int i = 0; i < FFB_MAX_EFFECTS; i++)
+-                        if (i != idx) s_effects[i].state &= ~FFB_STATE_PLAYING;
++                        if (i != idx) s_effects[i].state &= (uint8_t)~FFB_STATE_PLAYING;
+                 s_effects[idx].state   |= FFB_STATE_PLAYING;
+                 s_effects[idx].start_ms = HAL_GetTick();
+                 break;
+-            case 3:
+-                s_effects[idx].state &= ~FFB_STATE_PLAYING;
++            case PID_OP_STOP:
++                s_effects[idx].state &= (uint8_t)~FFB_STATE_PLAYING;
+                 break;
+         }
+         break;
+     }
++
++    case REPORT_ID_BLOCK_FREE: {
++        if (len < sizeof(PID_BlockFree_t)) break;
++        const PID_BlockFree_t *r = (const PID_BlockFree_t *)data;
++        int idx = slot_from_ebi(r->effect_block_index);
++        if (idx < 0) break;
++        FFB_FreeEffect((uint8_t)idx);
++        break;
++    }
++
+     case REPORT_ID_DEVICE_CTRL: {
+-        if (len < 2) break;
+-        uint8_t ctrl = data[1];
+-        if (ctrl & 0x01) g_ffb_enabled = 1;
+-        if (ctrl & 0x02) g_ffb_enabled = 0;
+-        if (ctrl & 0x04)
+-            for (int i = 0; i < FFB_MAX_EFFECTS; i++)
+-                s_effects[i].state &= ~FFB_STATE_PLAYING;
+-        if (ctrl & 0x08) { FFB_Init(); g_ffb_enabled = 1; }
++        if (len < sizeof(PID_DeviceControl_t)) break;
++        /* Array field: the value is the selector's position, not a bit mask. */
++        switch (((const PID_DeviceControl_t *)data)->control) {
++            case PID_DC_ENABLE_ACTUATORS:  g_ffb_enabled = 1; break;
++            case PID_DC_DISABLE_ACTUATORS: g_ffb_enabled = 0; break;
++            case PID_DC_STOP_ALL_EFFECTS:
++                for (int i = 0; i < FFB_MAX_EFFECTS; i++)
++                    s_effects[i].state &= (uint8_t)~FFB_STATE_PLAYING;
++                break;
++            case PID_DC_DEVICE_RESET:      FFB_Init(); g_ffb_enabled = 1; g_ffb_device_gain = 255; break;
++            case PID_DC_DEVICE_PAUSE:      s_paused = 1; break;
++            case PID_DC_DEVICE_CONTINUE:   s_paused = 0; break;
++        }
+         break;
+     }
++
+     case REPORT_ID_DEVICE_GAIN:
+-        if (len >= 2) g_ffb_device_gain = data[1];
++        if (len >= sizeof(PID_DeviceGain_t))
++            g_ffb_device_gain = ((const PID_DeviceGain_t *)data)->gain;
+         break;
+     }
+ }
+@@ -371,7 +443,7 @@ static int32_t calc_effect(FFB_Effect_t *e, float angle,
+ /* ── Main calculation with validated mixing ─────────────────────────────── */
+ int32_t FFB_Calculate(float wheel_angle_deg, float wheel_velocity)
+ {
+-    if (!g_ffb_enabled) return 0;
++    if (!g_ffb_enabled || s_paused) return 0;
+ 
+     uint32_t now = HAL_GetTick();
+ 
+@@ -392,6 +464,7 @@ int32_t FFB_Calculate(float wheel_angle_deg, float wheel_velocity)
+         }
+ 
+         int32_t t = calc_effect(e, wheel_angle_deg, wheel_velocity, now);
++        t = (t * (int32_t)e->gain) / 255;       /* per-effect gain from Set Effect */
+ 
+         /* Route to correct bucket */
+         if (e->type == FFB_ET_SPRING) {
+diff --git a/Core/Src/usb_hid_desc.c b/Core/Src/usb_hid_desc.c
+index b44fd65..173c956 100644
+--- a/Core/Src/usb_hid_desc.c
++++ b/Core/Src/usb_hid_desc.c
+@@ -1,353 +1,509 @@
+ #include "usb_hid_desc.h"
+ 
+ /*
+- * USB HID Report Descriptor for a Force Feedback Steering Wheel.
++ * USB HID Report Descriptor: joystick/steering wheel + standard USB PID
++ * (Physical Interface Device) force feedback, as required by Windows DirectInput.
+  *
+- * Follows USB HID Usage Tables v1.12 for:
+- *   - Generic Desktop (0x01) — axes and buttons
+- *   - Physical Interface Device / PID (0x0F) — DirectInput FFB effects
++ * GENERATED by tools/gen_hid_desc.py - edit the generator, not this file.
++ *  Regenerate with:  python3 tools/gen_hid_desc.py .   (run from the repository root)
++ *
++ * Notes that matter for the firmware:
++ *  - "Array" fields (Effect Type, Effect Operation, Device Control, Block Load Status) carry the
++ *    1-based POSITION of the selected usage in the list below, NOT the usage code itself.
++ *      Effect Type : 1=Constant 2=Square 3=Sine 4=Triangle 5=Spring 6=Damper 7=Inertia 8=Friction
++ *      Effect Op   : 1=Start 2=Start Solo 3=Stop
++ *      Device Ctrl : 1=Enable 2=Disable 3=Stop All 4=Reset 5=Pause 6=Continue
++ *      Block Load  : 1=Success 2=Full 3=Error
++ *  - Report layouts must match the structs in usb_hid_desc.h (checked by _Static_asserts there).
+  */
+-
+ const uint8_t HID_ReportDescriptor[] = {
+ 
+-    /* ── INPUT REPORT (ID 0x01): Axes + Buttons ─────────────────────────── */
+-    0x05, 0x01,         /* Usage Page (Generic Desktop)                      */
+-    0x09, 0x04,         /* Usage (Joystick)                                  */
+-    0xA1, 0x01,         /* Collection (Application)                          */
+-    0x85, 0x01,         /*   Report ID (1)                                   */
+-
+-    /* Steering axis (X) */
+-    0x09, 0x30,         /*   Usage (X)                                       */
+-    0x16, 0x01, 0x80,   /*   Logical Minimum (-32767)                        */
+-    0x26, 0xFF, 0x7F,   /*   Logical Maximum (32767)                         */
+-    0x75, 0x10,         /*   Report Size (16)                                */
+-    0x95, 0x01,         /*   Report Count (1)                                */
+-    0x81, 0x02,         /*   Input (Data, Var, Abs)                          */
+-
+-    /* Throttle axis (Y) — 0 to 32767 (unidirectional: 0=released) */
+-    0x09, 0x31,         /*   Usage (Y)                                       */
+-    0x15, 0x00,         /*   Logical Minimum (0)                             */
+-    0x26, 0xFF, 0x7F,   /*   Logical Maximum (32767)                         */
+-    0x75, 0x10,
+-    0x95, 0x01,
+-    0x81, 0x02,
+-
+-    /* Brake axis (Z) — 0 to 32767 (unidirectional: 0=released) */
+-    0x09, 0x32,         /*   Usage (Z)                                       */
+-    0x15, 0x00,         /*   Logical Minimum (0)                             */
+-    0x26, 0xFF, 0x7F,   /*   Logical Maximum (32767)                         */
+-    0x75, 0x10,
+-    0x95, 0x01,
+-    0x81, 0x02,
++    /* ── INPUT REPORT (ID 0x01): steering, throttle, brake, clutch, 8 buttons, gear ── */
++    0x05, 0x01,                                 /* Usage Page (Generic Desktop) */
++    0x09, 0x04,                                 /* Usage (Joystick) */
++    0xA1, 0x01,                                 /* Collection (Application) */
++    0x85, 0x01,                                 /* Report ID (1) */
++    0x09, 0x30,                                 /* Usage (X) steering */
++    0x16, 0x01, 0x80,                           /* Logical Minimum (-32767) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x09, 0x31,                                 /* Usage (Y) throttle */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x09, 0x32,                                 /* Usage (Z) brake */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x09, 0x33,                                 /* Usage (Rx) clutch */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x05, 0x09,                                 /* Usage Page (Button) */
++    0x19, 0x01,                                 /* Usage Minimum (1) */
++    0x29, 0x08,                                 /* Usage Maximum (8) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x08,                                 /* Report Count (8) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x05, 0x01,                                 /* Usage Page (Generic Desktop) */
++    0x09, 0x39,                                 /* Usage (Hat switch) - used for gear */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x07,                                 /* Logical Maximum (7) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x42,                                 /* Input (0x42) */
++    0x05, 0x0F,                                 /* Usage Page (Physical Interface Device) */
+ 
+-    /* Clutch axis (Rx) — 0 to 32767 (unidirectional: 0=released) */
+-    0x09, 0x33,         /*   Usage (Rx)                                      */
+-    0x15, 0x00,         /*   Logical Minimum (0)                             */
+-    0x26, 0xFF, 0x7F,   /*   Logical Maximum (32767)                         */
+-    0x75, 0x10,
+-    0x95, 0x01,
+-    0x81, 0x02,
++    /* ── PID State Report (INPUT, ID 0x0C) ── */
++    0x09, 0x92,                                 /* Usage (PID State Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x0C,                                 /* Report ID (12) */
++    0x09, 0x9F,                                 /* Usage (0x9F) */
++    0x09, 0xA0,                                 /* Usage (0xA0) */
++    0x09, 0xA4,                                 /* Usage (0xA4) */
++    0x09, 0xA5,                                 /* Usage (0xA5) */
++    0x09, 0xA6,                                 /* Usage (0xA6) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x45, 0x01,                                 /* Physical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x05,                                 /* Report Count (5) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x95, 0x03,                                 /* Report Count (3) */
++    0x81, 0x03,                                 /* Input (0x03) */
++    0x09, 0x94,                                 /* Usage (Effect Playing) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x07,                                 /* Report Size (7) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x81, 0x02,                                 /* Input (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* 8 buttons */
+-    0x05, 0x09,         /*   Usage Page (Button)                             */
+-    0x19, 0x01,         /*   Usage Minimum (Button 1)                        */
+-    0x29, 0x08,         /*   Usage Maximum (Button 8)                        */
+-    0x15, 0x00,         /*   Logical Minimum (0)                             */
+-    0x25, 0x01,         /*   Logical Maximum (1)                             */
+-    0x75, 0x01,         /*   Report Size (1)                                 */
+-    0x95, 0x08,         /*   Report Count (8)                                */
+-    0x81, 0x02,         /*   Input (Data, Var, Abs)                          */
++    /* ── Set Effect Report (OUTPUT, ID 0x02) ── */
++    0x09, 0x21,                                 /* Usage (Set Effect Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x02,                                 /* Report ID (2) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x25,                                 /* Usage (Effect Type) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x09, 0x26,                                 /* Usage (ET Constant Force) */
++    0x09, 0x30,                                 /* Usage (ET Square) */
++    0x09, 0x31,                                 /* Usage (ET Sine) */
++    0x09, 0x32,                                 /* Usage (ET Triangle) */
++    0x09, 0x40,                                 /* Usage (ET Spring) */
++    0x09, 0x41,                                 /* Usage (ET Damper) */
++    0x09, 0x42,                                 /* Usage (ET Inertia) */
++    0x09, 0x43,                                 /* Usage (ET Friction) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x00,                                 /* Output (0x00) */
++    0xC0,                                       /* End Collection */
++    0x09, 0x50,                                 /* Usage (Duration) */
++    0x09, 0x54,                                 /* Usage (Trigger Repeat Interval) */
++    0x09, 0x51,                                 /* Usage (Sample Period) */
++    0x66, 0x03, 0x10,                           /* Unit (0x1003) */
++    0x55, 0xFD,                                 /* Unit Exponent (-3) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x46, 0xFF, 0x7F,                           /* Physical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x03,                                 /* Report Count (3) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x55, 0x00,                                 /* Unit Exponent (0) */
++    0x65, 0x00,                                 /* Unit (0x0) */
++    0x09, 0x52,                                 /* Usage (Gain) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x46, 0xFF, 0x00,                           /* Physical Maximum (255) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x53,                                 /* Usage (Trigger Button) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x45, 0x08,                                 /* Physical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x55,                                 /* Usage (Axes Enable) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x05, 0x01,                                 /* Usage Page (0x01) */
++    0x09, 0x30,                                 /* Usage (X) */
++    0x09, 0x31,                                 /* Usage (Y) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
++    0x05, 0x0F,                                 /* Usage Page (0x0F) */
++    0x09, 0x56,                                 /* Usage (Direction Enable) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x95, 0x05,                                 /* Report Count (5) */
++    0x91, 0x03,                                 /* Output (0x03) */
++    0x09, 0x57,                                 /* Usage (Direction) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x0B, 0x01, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 1) */
++    0x0B, 0x02, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 2) */
++    0x65, 0x14,                                 /* Unit (0x14) */
++    0x55, 0xFE,                                 /* Unit Exponent (-2) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x27, 0x9F, 0x8C, 0x00, 0x00,               /* Logical Maximum (35999) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x47, 0x9F, 0x8C, 0x00, 0x00,               /* Physical Maximum (35999) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x55, 0x00,                                 /* Unit Exponent (0) */
++    0x65, 0x00,                                 /* Unit (0x0) */
++    0xC0,                                       /* End Collection */
++    0xC0,                                       /* End Collection */
+ 
+-    /* Gear (1 byte) */
+-    0x05, 0x01,         /*   Usage Page (Generic Desktop)                    */
+-    0x09, 0x39,         /*   Usage (Hat switch) — repurposed for gear        */
+-    0x15, 0x00,         /*   Logical Minimum (0)                             */
+-    0x25, 0x07,         /*   Logical Maximum (7)                             */
+-    0x75, 0x08,         /*   Report Size (8)                                 */
+-    0x95, 0x01,         /*   Report Count (1)                                */
+-    0x81, 0x42,         /*   Input (Data, Var, Abs, Null)                    */
++    /* ── Set Envelope Report (OUTPUT, ID 0x03) ── */
++    0x09, 0x5A,                                 /* Usage (Set Envelope Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x03,                                 /* Report ID (3) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x5B,                                 /* Usage (Attack Level) */
++    0x09, 0x5D,                                 /* Usage (Fade Level) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x5C,                                 /* Usage (Attack Time) */
++    0x09, 0x5E,                                 /* Usage (Fade Time) */
++    0x66, 0x03, 0x10,                           /* Unit (0x1003) */
++    0x55, 0xFD,                                 /* Unit Exponent (-3) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x55, 0x00,                                 /* Unit Exponent (0) */
++    0x65, 0x00,                                 /* Unit (0x0) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── PID (Physical Interface Device) Collections ─────────────────────── */
+-    0x05, 0x0F,         /*   Usage Page (PID)                                */
+-    0x09, 0x92,         /*   Usage (PID State Report)                        */
+-    0xA1, 0x02,         /*   Collection (Logical)                            */
+-    0x85, 0x0C,         /*     Report ID (12) — PID State                    */
+-    0x09, 0x9F,         /*     Usage (Device Paused)                         */
+-    0x09, 0xA0,         /*     Usage (Actuators Enabled)                     */
+-    0x09, 0xA4,         /*     Usage (Safety Switch)                         */
+-    0x09, 0xA5,         /*     Usage (Actuator Override Switch)              */
+-    0x09, 0xA6,         /*     Usage (Actuator Power)                        */
+-    0x15, 0x00,
+-    0x25, 0x01,
+-    0x35, 0x00,
+-    0x45, 0x01,
+-    0x75, 0x01,
+-    0x95, 0x05,
+-    0x81, 0x02,
+-    0x95, 0x03,         /*     3 padding bits                                */
+-    0x81, 0x03,
+-    0x09, 0x94,         /*     Usage (Effect Playing)                        */
+-    0x15, 0x00,
+-    0x25, 0x01,
+-    0x75, 0x01,
+-    0x95, 0x01,
+-    0x81, 0x02,
+-    0x09, 0x22,         /*     Usage (Effect Block Index)                    */
+-    0x15, 0x01,
+-    0x25, 0x08,         /*     Max 8 effects                                 */
+-    0x75, 0x07,
+-    0x95, 0x01,
+-    0x81, 0x02,
+-    0xC0,               /*   End Collection (PID State)                      */
++    /* ── Set Condition Report (OUTPUT, ID 0x04) ── */
++    0x09, 0x5F,                                 /* Usage (Set Condition Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x04,                                 /* Report ID (4) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x23,                                 /* Usage (Parameter Block Offset) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x04,                                 /* Report Size (4) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x58,                                 /* Usage (Type Specific Block Offset) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x0B, 0x01, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 1) */
++    0x0B, 0x02, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 2) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x03,                                 /* Logical Maximum (3) */
++    0x75, 0x02,                                 /* Report Size (2) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
++    0x09, 0x60,                                 /* Usage (CP Offset) */
++    0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x61,                                 /* Usage (Positive Coefficient) */
++    0x09, 0x62,                                 /* Usage (Negative Coefficient) */
++    0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x63,                                 /* Usage (Positive Saturation) */
++    0x09, 0x64,                                 /* Usage (Negative Saturation) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x65,                                 /* Usage (Dead Band) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── PID Pool Feature Report (ID 0x0D) ──────────────────────────────── */
+-    0x09, 0x7F,         /*   Usage (PID Pool Report)                         */
+-    0xA1, 0x02,         /*   Collection (Logical)                            */
+-    0x85, 0x0D,         /*     Report ID (13) — PID Pool                     */
+-    0x09, 0x80,         /*     Usage (RAM Pool Size)                         */
+-    0x15, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10,         /*     Report Size (16)                              */
+-    0x95, 0x01,
+-    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+-    0x09, 0x83,         /*     Usage (Simultaneous Effects Max)              */
+-    0x15, 0x01,
+-    0x25, 0x08,         /*     Max 8 simultaneous effects                    */
+-    0x75, 0x08,         /*     Report Size (8)                               */
+-    0x95, 0x01,
+-    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+-    0x09, 0xA9,         /*     Usage (Pool Alignment / Device Managed Pool)  */
+-    0x15, 0x00,
+-    0x25, 0x01,
+-    0x75, 0x08,         /*     Report Size (8)                               */
+-    0x95, 0x01,
+-    0xB1, 0x02,         /*     Feature (Data, Var, Abs)                      */
+-    0xC0,               /*   End Collection (PID Pool)                       */
++    /* ── Set Periodic Report (OUTPUT, ID 0x05) ── */
++    0x09, 0x6E,                                 /* Usage (Set Periodic Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x05,                                 /* Report ID (5) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x70,                                 /* Usage (Magnitude) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x6F,                                 /* Usage (Offset) */
++    0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x71,                                 /* Usage (Phase) */
++    0x65, 0x14,                                 /* Unit (0x14) */
++    0x55, 0xFE,                                 /* Unit Exponent (-2) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x27, 0x9F, 0x8C, 0x00, 0x00,               /* Logical Maximum (35999) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x47, 0x9F, 0x8C, 0x00, 0x00,               /* Physical Maximum (35999) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x55, 0x00,                                 /* Unit Exponent (0) */
++    0x65, 0x00,                                 /* Unit (0x0) */
++    0x09, 0x72,                                 /* Usage (Period) */
++    0x66, 0x03, 0x10,                           /* Unit (0x1003) */
++    0x55, 0xFD,                                 /* Unit Exponent (-3) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x55, 0x00,                                 /* Unit Exponent (0) */
++    0x65, 0x00,                                 /* Unit (0x0) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Create New Effect (Feature ID 0x0A) ────────────────────────────── */
+-    0x09, 0xAB,         /*   Usage (Create New Effect)                       */
+-    0xA1, 0x02,
+-    0x85, 0x0A,         /*     Report ID (10)                                */
+-    0x09, 0x25,         /*     Usage (Effect Type)                           */
+-    0xA1, 0x02,
+-    0x09, 0x26,         /*       Usage (ET Spring)                           */
+-    0x09, 0x27,         /*       Usage (ET Damper)                           */
+-    0x09, 0x28,         /*       Usage (ET Inertia)                          */
+-    0x09, 0x29,         /*       Usage (ET Friction)                         */
+-    0x09, 0x24,         /*       Usage (ET Constant Force)                   */
+-    0x09, 0x2F,         /*       Usage (ET Square)                           */
+-    0x09, 0x30,         /*       Usage (ET Sine)                             */
+-    0x09, 0x31,         /*       Usage (ET Triangle)                         */
+-    0x15, 0x01,
+-    0x25, 0x08,
+-    0x75, 0x08,
+-    0x95, 0x01,
+-    0xB1, 0x00,         /*       Feature (Data, Array, Abs)                  */
+-    0xC0,
+-    0x09, 0xAC,         /*     Usage (Byte Count)                            */
+-    0x17, 0x00, 0x00, 0x00, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10,
+-    0x95, 0x01,
+-    0xB1, 0x02,
+-    0xC0,
++    /* ── Set Constant Force Report (OUTPUT, ID 0x06) ── */
++    0x09, 0x73,                                 /* Usage (Set Constant Force Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x06,                                 /* Report ID (6) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x70,                                 /* Usage (Magnitude) */
++    0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
++    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Block Load (IN Feature ID 0x0B) ────────────────────────────────── */
+-    0x09, 0x89,         /*   Usage (Block Load Report)                       */
+-    0xA1, 0x02,
+-    0x85, 0x0B,         /*     Report ID (11)                                */
+-    0x09, 0x22,         /*     Usage (Effect Block Index)                    */
+-    0x15, 0x00,         /*     0 = invalid/unallocated, 1..8 = slot          */
+-    0x25, 0x08,
+-    0x75, 0x08,
+-    0x95, 0x01,
+-    0xB1, 0x02,
+-    0x09, 0x8B,         /*     Usage (Block Load Status)                     */
+-    0x15, 0x01,
+-    0x25, 0x03,
+-    0x75, 0x08,
+-    0x95, 0x01,
+-    0xB1, 0x02,
+-    0x09, 0xAC,         /*     Usage (Byte Count / RAM Pool Available)       */
+-    0x17, 0x00, 0x00, 0x00, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10,
+-    0x95, 0x01,
+-    0xB1, 0x02,
+-    0xC0,
++    /* ── Effect Operation Report (OUTPUT, ID 0x07) ── */
++    0x09, 0x77,                                 /* Usage (Effect Operation Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x07,                                 /* Report ID (7) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0x09, 0x78,                                 /* Usage (Effect Operation) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x09, 0x79,                                 /* Usage (Op Effect Start) */
++    0x09, 0x7A,                                 /* Usage (Op Effect Start Solo) */
++    0x09, 0x7B,                                 /* Usage (Op Effect Stop) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x03,                                 /* Logical Maximum (3) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x00,                                 /* Output (0x00) */
++    0xC0,                                       /* End Collection */
++    0x09, 0x7C,                                 /* Usage (Loop Count) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Set Effect Output Report (ID 0x02) ──────────────────────────────── */
+-    0x09, 0x21,         /*   Usage (Set Effect Report)                       */
+-    0xA1, 0x02,
+-    0x85, 0x02,         /*     Report ID (2)                                 */
+-    0x09, 0x22,         /*     Usage (Effect Block Index)                    */
+-    0x15, 0x01,
+-    0x25, 0x08,
+-    0x75, 0x08,
+-    0x95, 0x01,
+-    0x91, 0x02,
+-    0x09, 0x25,         /*     Usage (Effect Type)                           */
+-    0x15, 0x01,
+-    0x25, 0x08,
+-    0x75, 0x08,
+-    0x95, 0x01,
+-    0x91, 0x00,
+-    0x09, 0x50,         /*     Usage (Duration)                              */
+-    0x09, 0x54,         /*     Usage (Trigger Repeat Interval)               */
+-    0x09, 0x51,         /*     Usage (Sample Period)                         */
+-    0x15, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10,
+-    0x95, 0x03,
+-    0x91, 0x02,
+-    0x09, 0x52,         /*     Usage (Gain)                                  */
+-    0x09, 0x53,         /*     Usage (Trigger Button)                        */
+-    0x15, 0x00,
+-    0x25, 0xFF,
+-    0x75, 0x08,
+-    0x95, 0x02,
+-    0x91, 0x02,
+-    0x09, 0x55,         /*     Usage (Axes Enable)                           */
+-    0x09, 0x56,         /*     Usage (Direction Enable)                      */
+-    0x15, 0x00,
+-    0x25, 0x01,
+-    0x75, 0x01,
+-    0x95, 0x02,
+-    0x91, 0x02,
+-    0x95, 0x06,         /*     6 padding bits                                */
+-    0x91, 0x03,
+-    0x09, 0x57,         /*     Usage (Direction)                             */
+-    0xA1, 0x02,
+-    0x0B, 0x01, 0x00, 0x0A, 0x00,
+-    0x0B, 0x02, 0x00, 0x0A, 0x00,
+-    0x66, 0x14, 0x00,
+-    0x55, 0xFE,
+-    0x15, 0x00,
+-    0x27, 0xA0, 0x8C, 0x00, 0x00,
+-    0x75, 0x10,
+-    0x95, 0x02,
+-    0x91, 0x02,
+-    0x55, 0x00,
+-    0x66, 0x00, 0x00,
+-    0xC0,
+-    0xC0,
++    /* ── PID Device Control Report (OUTPUT, ID 0x08) ── */
++    0x09, 0x95,                                 /* Usage (PID Device Control Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x08,                                 /* Report ID (8) */
++    0x09, 0x96,                                 /* Usage (PID Device Control) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x09, 0x97,                                 /* Usage (DC Enable Actuators) */
++    0x09, 0x98,                                 /* Usage (DC Disable Actuators) */
++    0x09, 0x99,                                 /* Usage (DC Stop All Effects) */
++    0x09, 0x9A,                                 /* Usage (DC Device Reset) */
++    0x09, 0x9B,                                 /* Usage (DC Device Pause) */
++    0x09, 0x9C,                                 /* Usage (DC Device Continue) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x06,                                 /* Logical Maximum (6) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x00,                                 /* Output (0x00) */
++    0xC0,                                       /* End Collection */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Set Envelope Output Report (ID 0x03) ────────────────────────────── */
+-    0x09, 0x5A,         /*   Usage (Set Envelope Report)                     */
+-    0xA1, 0x02,
+-    0x85, 0x03,         /*     Report ID (3)                                 */
+-    0x09, 0x22,
+-    0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x5B,         /*     Usage (Attack Level)                          */
+-    0x09, 0x5D,         /*     Usage (Fade Level)                            */
+-    0x16, 0x00, 0x00,
+-    0x26, 0x10, 0x27,   /*     Max 10000                                     */
+-    0x75, 0x10, 0x95, 0x02, 0x91, 0x02,
+-    0x09, 0x5C,         /*     Usage (Attack Time)                           */
+-    0x09, 0x5E,         /*     Usage (Fade Time)                             */
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x02, 0x91, 0x02,
+-    0xC0,
++    /* ── Device Gain Report (OUTPUT, ID 0x09) ── */
++    0x09, 0x7D,                                 /* Usage (Device Gain Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x09,                                 /* Report ID (9) */
++    0x09, 0x7E,                                 /* Usage (Device Gain) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Set Condition Output Report (ID 0x04) ───────────────────────────── */
+-    0x09, 0x5F,         /*   Usage (Set Condition Report)                    */
+-    0xA1, 0x02,
+-    0x85, 0x04,         /*     Report ID (4)                                 */
+-    0x09, 0x22, 0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x23,         /*     Usage (Parameter Block Offset)                */
+-    0x15, 0x00, 0x25, 0x01, 0x75, 0x04, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x58,         /*     Usage (Type Specific Block Offset)            */
+-    0x15, 0x00, 0x25, 0x01, 0x75, 0x04, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x60,         /*     Usage (CP Offset)                             */
+-    0x16, 0xF0, 0xD8,
+-    0x26, 0x10, 0x27,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x61,         /*     Usage (Positive Coefficient)                  */
+-    0x09, 0x62,         /*     Usage (Negative Coefficient)                  */
+-    0x15, 0x00,
+-    0x26, 0x10, 0x27,
+-    0x75, 0x10, 0x95, 0x02, 0x91, 0x02,
+-    0x09, 0x63,         /*     Usage (Positive Saturation)                   */
+-    0x09, 0x64,         /*     Usage (Negative Saturation)                   */
+-    0x15, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x02, 0x91, 0x02,
+-    0x09, 0x65,         /*     Usage (Dead Band)                             */
+-    0x15, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0xC0,
++    /* ── Create New Effect Report (FEATURE, ID 0x0A) ── */
++    0x09, 0xAB,                                 /* Usage (Create New Effect Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x0A,                                 /* Report ID (10) */
++    0x09, 0x25,                                 /* Usage (Effect Type) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x09, 0x26,                                 /* Usage (ET Constant Force) */
++    0x09, 0x30,                                 /* Usage (ET Square) */
++    0x09, 0x31,                                 /* Usage (ET Sine) */
++    0x09, 0x32,                                 /* Usage (ET Triangle) */
++    0x09, 0x40,                                 /* Usage (ET Spring) */
++    0x09, 0x41,                                 /* Usage (ET Damper) */
++    0x09, 0x42,                                 /* Usage (ET Inertia) */
++    0x09, 0x43,                                 /* Usage (ET Friction) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x00,                                 /* Feature (0x00) */
++    0xC0,                                       /* End Collection */
++    0x09, 0x3B,                                 /* Usage (Byte Count) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x01,                           /* Logical Maximum (511) */
++    0x35, 0x00,                                 /* Physical Minimum (0) */
++    0x46, 0xFF, 0x01,                           /* Physical Maximum (511) */
++    0x75, 0x0A,                                 /* Report Size (10) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0x75, 0x06,                                 /* Report Size (6) */
++    0xB1, 0x01,                                 /* Feature (0x01) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Set Periodic Output Report (ID 0x05) ────────────────────────────── */
+-    0x09, 0x6E,         /*   Usage (Set Periodic Report)                     */
+-    0xA1, 0x02,
+-    0x85, 0x05,         /*     Report ID (5)                                 */
+-    0x09, 0x22, 0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x70,         /*     Usage (Magnitude)                             */
+-    0x16, 0xF0, 0xD8,
+-    0x26, 0x10, 0x27,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x6F,         /*     Usage (Offset)                                */
+-    0x16, 0xF0, 0xD8,
+-    0x26, 0x10, 0x27,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x71,         /*     Usage (Phase)                                 */
+-    0x15, 0x00,
+-    0x27, 0xA0, 0x8C, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x72,         /*     Usage (Period)                                */
+-    0x15, 0x00,
+-    0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0xC0,
++    /* ── PID Block Load Report (FEATURE, ID 0x0B) ── */
++    0x09, 0x89,                                 /* Usage (PID Block Load Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x0B,                                 /* Report ID (11) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0x09, 0x8B,                                 /* Usage (Block Load Status) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x09, 0x8C,                                 /* Usage (Block Load Success) */
++    0x09, 0x8D,                                 /* Usage (Block Load Full) */
++    0x09, 0x8E,                                 /* Usage (Block Load Error) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x03,                                 /* Logical Maximum (3) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x00,                                 /* Feature (0x00) */
++    0xC0,                                       /* End Collection */
++    0x09, 0xAC,                                 /* Usage (RAM Pool Available) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Maximum (65535) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Set Constant Force Output Report (ID 0x06) ──────────────────────── */
+-    0x09, 0x73,         /*   Usage (Set Constant Force Report)               */
+-    0xA1, 0x02,
+-    0x85, 0x06,         /*     Report ID (6)                                 */
+-    0x09, 0x22, 0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x70,         /*     Usage (Magnitude — PID usage 0x70)            */
+-    0x16, 0xF0, 0xD8,   /*     -10000                                        */
+-    0x26, 0x10, 0x27,   /*     +10000                                        */
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0xC0,
++    /* ── PID Pool Report (FEATURE, ID 0x0D) ── */
++    0x09, 0x7F,                                 /* Usage (PID Pool Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x0D,                                 /* Report ID (13) */
++    0x09, 0x80,                                 /* Usage (RAM Pool Size) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Maximum (65535) */
++    0x75, 0x10,                                 /* Report Size (16) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0x09, 0x83,                                 /* Usage (Simultaneous Effects Max) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0x09, 0xA9,                                 /* Usage (Device Managed Pool) */
++    0x09, 0xAA,                                 /* Usage (Shared Parameter Blocks) */
++    0x15, 0x00,                                 /* Logical Minimum (0) */
++    0x25, 0x01,                                 /* Logical Maximum (1) */
++    0x75, 0x01,                                 /* Report Size (1) */
++    0x95, 0x02,                                 /* Report Count (2) */
++    0xB1, 0x02,                                 /* Feature (0x02) */
++    0x95, 0x06,                                 /* Report Count (6) */
++    0xB1, 0x03,                                 /* Feature (0x03) */
++    0xC0,                                       /* End Collection */
+ 
+-    /* ── Effect Operation Output Report (ID 0x07) ────────────────────────── */
+-    0x09, 0x77,         /*   Usage (Effect Operation Report)                 */
+-    0xA1, 0x02,
+-    0x85, 0x07,         /*     Report ID (7)                                 */
+-    0x09, 0x22, 0x15, 0x01, 0x25, 0x08, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0x09, 0x78,         /*     Usage (Op Effect Start)                       */
+-    0x09, 0x79,         /*     Usage (Op Effect Start Solo)                  */
+-    0x09, 0x7A,         /*     Usage (Op Effect Stop)                        */
+-    0x15, 0x01, 0x25, 0x03, 0x75, 0x08, 0x95, 0x01, 0x91, 0x00,
+-    0x09, 0x7C,         /*     Usage (Loop Count)                            */
+-    0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
+-    0x75, 0x10, 0x95, 0x01, 0x91, 0x02,
+-    0xC0,
+-
+-    /* ── Device Control Output Report (ID 0x08) ─────────────────────────── */
+-    0x09, 0x96,         /*   Usage (PID Device Control)                      */
+-    0xA1, 0x02,
+-    0x85, 0x08,         /*     Report ID (8)                                 */
+-    0x09, 0x97,         /*     Usage (DC Enable Actuators)                   */
+-    0x09, 0x98,         /*     Usage (DC Disable Actuators)                  */
+-    0x09, 0x99,         /*     Usage (DC Stop All Effects)                   */
+-    0x09, 0x9A,         /*     Usage (DC Device Reset)                       */
+-    0x09, 0x9B,         /*     Usage (DC Device Pause)                       */
+-    0x09, 0x9C,         /*     Usage (DC Device Continue)                    */
+-    0x15, 0x01, 0x25, 0x06, 0x75, 0x08, 0x95, 0x01, 0x91, 0x00,
+-    0xC0,
+-
+-    /* ── Device Gain Output Report (ID 0x09) ─────────────────────────────── */
+-    0x09, 0x7D,         /*   Usage (Device Gain Report)                      */
+-    0xA1, 0x02,
+-    0x85, 0x09,         /*     Report ID (9)                                 */
+-    0x09, 0x7E,         /*     Usage (Device Gain)                           */
+-    0x15, 0x00, 0x25, 0xFF, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
+-    0xC0,
+-
+-    0xC0,               /* End Collection (Application)                      */
++    /* ── PID Block Free Report (OUTPUT, ID 0x0E) ── */
++    0x09, 0x90,                                 /* Usage (PID Block Free Report) */
++    0xA1, 0x02,                                 /* Collection (0x02) */
++    0x85, 0x0E,                                 /* Report ID (14) */
++    0x09, 0x22,                                 /* Usage (Effect Block Index) */
++    0x15, 0x01,                                 /* Logical Minimum (1) */
++    0x25, 0x08,                                 /* Logical Maximum (8) */
++    0x75, 0x08,                                 /* Report Size (8) */
++    0x95, 0x01,                                 /* Report Count (1) */
++    0x91, 0x02,                                 /* Output (0x02) */
++    0xC0,                                       /* End Collection */
++    0xC0,                                       /* End Collection (Application) */
+ };
+ 
+-const uint16_t HID_ReportDescriptorSize = sizeof(HID_ReportDescriptor);
++/* HID_REPORT_DESC_SIZE comes from usb_hid_desc_size.h (generated together with this file).
++   If the two ever disagree the build stops here instead of sending a wrong length to Windows. */
++_Static_assert(sizeof(HID_ReportDescriptor) == HID_REPORT_DESC_SIZE,
++               "HID report descriptor length does not match HID_REPORT_DESC_SIZE - rerun tools/gen_hid_desc.py");
++
++const uint16_t HID_ReportDescriptorSize = (uint16_t)sizeof(HID_ReportDescriptor);
+diff --git a/USB_DEVICE/App/usbd_composite.c b/USB_DEVICE/App/usbd_composite.c
+index 9b61260..4eaf1fb 100644
+--- a/USB_DEVICE/App/usbd_composite.c
++++ b/USB_DEVICE/App/usbd_composite.c
+@@ -68,7 +68,7 @@ static volatile uint32_t s_cdc_dtr_tick = 0;
+ static volatile uint8_t s_cdc_dtr = 0;
+ 
+ /* ── Configuration descriptor ───────────────────────────────────────────── */
+-static uint8_t USBD_COMPOSITE_CfgDesc[COMPOSITE_CFGDESC_SIZE] = {
++static uint8_t USBD_COMPOSITE_CfgDesc[] = {
+     0x09, 0x02,
+     LOBYTE(COMPOSITE_CFGDESC_SIZE), HIBYTE(COMPOSITE_CFGDESC_SIZE),
+     0x03, 0x01, 0x00, 0xC0, 0x32,
+@@ -89,6 +89,10 @@ static uint8_t USBD_COMPOSITE_CfgDesc[COMPOSITE_CFGDESC_SIZE] = {
+     0x07, 0x05, HID_OUT_EP, 0x03, HID_OUT_EP_SIZE, 0x00, HID_FS_BINTERVAL,
+ };
+ 
++/* wTotalLength is sent to the host, so it must equal the real size of the table above. */
++_Static_assert(sizeof(USBD_COMPOSITE_CfgDesc) == COMPOSITE_CFGDESC_SIZE,
++               "COMPOSITE_CFGDESC_SIZE does not match USBD_COMPOSITE_CfgDesc");
++
+ static uint8_t USBD_DeviceQualifierDesc[USB_LEN_DEV_QUALIFIER_DESC] = {
+     USB_LEN_DEV_QUALIFIER_DESC, USB_DESC_TYPE_DEVICE_QUALIFIER,
+     0x00, 0x02, 0xEF, 0x02, 0x01, 0x40, 0x01, 0x00,
+@@ -146,6 +150,14 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
+             uint8_t report_id   = LOBYTE(req->wValue);
+ 
+             if (req->bRequest == HID_REQ_GET_REPORT) {
++                if (report_type == HID_REPORT_TYPE_INPUT && report_id == REPORT_ID_PID_STATE) {
++                    PID_State_t st;
++                    FFB_GetPidStateReport(&st);
++                    uint16_t copy_len = MIN(req->wLength, sizeof(st));
++                    memcpy(s_hid_feat_tx_buf, &st, copy_len);
++                    USBD_CtlSendData(pdev, s_hid_feat_tx_buf, copy_len);
++                    return USBD_OK;
++                }
+                 if (report_type == HID_REPORT_TYPE_FEATURE) {
+                     if (report_id == REPORT_ID_BLOCK_LOAD) {
+                         PID_BlockLoad_t bl;
+@@ -176,7 +188,8 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
+ 
+             if (req->bRequest == HID_REQ_SET_REPORT) {
+                 uint16_t rx_len = MIN(req->wLength, sizeof(s_hid_feat_rx_buf));
+-                if (report_type == HID_REPORT_TYPE_FEATURE && rx_len > 0) {
++                if ((report_type == HID_REPORT_TYPE_FEATURE ||
++                     report_type == HID_REPORT_TYPE_OUTPUT) && rx_len > 0) {
+                     s_hid_feat_rx_pending = 1;
+                     s_hid_feat_rx_len     = rx_len;
+                     USBD_CtlPrepareRx(pdev, s_hid_feat_rx_buf, rx_len);
+@@ -199,8 +212,8 @@ static uint8_t USBD_COMPOSITE_Setup(USBD_HandleTypeDef *pdev,
+                     USBD_CtlSendData(pdev, (uint8_t *)HID_ReportDescriptor,
+                                      MIN(HID_REPORT_DESC_SIZE, req->wLength));
+                 } else if ((req->wValue >> 8) == 0x21) {
+-                    /* HID class descriptor starts at byte 91 of USBD_COMPOSITE_CfgDesc */
+-                    USBD_CtlSendData(pdev, &USBD_COMPOSITE_CfgDesc[91], MIN(9U, req->wLength));
++                    /* HID class descriptor inside USBD_COMPOSITE_CfgDesc */
++                    USBD_CtlSendData(pdev, &USBD_COMPOSITE_CfgDesc[COMPOSITE_HID_DESC_OFFSET], MIN(9U, req->wLength));
+                 } else {
+                     USBD_CtlError(pdev, req); return USBD_FAIL;
+                 }
+diff --git a/USB_DEVICE/App/usbd_composite.h b/USB_DEVICE/App/usbd_composite.h
+index 644384a..1f828eb 100644
+--- a/USB_DEVICE/App/usbd_composite.h
++++ b/USB_DEVICE/App/usbd_composite.h
+@@ -25,7 +25,8 @@
+ 
+ /* ── Config descriptor size ──────────────────────────────────────────────── */
+ /* 9+8+9+5+5+4+5+7+9+7+7+9+9+7+7 = 116 bytes */
+-#define COMPOSITE_CFGDESC_SIZE  116U
++#define COMPOSITE_CFGDESC_SIZE  107U   /* total bytes of USBD_COMPOSITE_CfgDesc (checked by _Static_assert) */
++#define COMPOSITE_HID_DESC_OFFSET  84U /* offset of the 9-byte HID class descriptor inside it */
+ 
+ /* ── Class object ────────────────────────────────────────────────────────── */
+ extern USBD_ClassTypeDef USBD_COMPOSITE;
+diff --git a/USB_DEVICE/Target/usbd_conf.h b/USB_DEVICE/Target/usbd_conf.h
+index 7e909a8..5d88ad2 100644
+--- a/USB_DEVICE/Target/usbd_conf.h
++++ b/USB_DEVICE/Target/usbd_conf.h
+@@ -77,7 +77,8 @@
+ /*---------- -----------*/
+ #define USBD_CUSTOMHID_OUTREPORT_BUF_SIZE     64U
+ /*---------- -----------*/
+-#define USBD_CUSTOM_HID_REPORT_DESC_SIZE     HID_ReportDescriptorSize
++#include "usb_hid_desc_size.h"   /* HID_REPORT_DESC_SIZE: compile-time constant, generated with the descriptor */
++#define USBD_CUSTOM_HID_REPORT_DESC_SIZE     HID_REPORT_DESC_SIZE
+ /*---------- -----------*/
+ #define CUSTOM_HID_FS_BINTERVAL     0x5U
+ 
+diff --git a/tools/gen_hid_desc.py b/tools/gen_hid_desc.py
+new file mode 100644
+index 0000000..a2b3a88
+--- /dev/null
++++ b/tools/gen_hid_desc.py
+@@ -0,0 +1,237 @@
++#!/usr/bin/env python3
++"""Generates Core/Src/usb_hid_desc.c : joystick + standard USB PID (force feedback) report descriptor."""
++import struct, sys
++
++D = []   # (bytes, comment)
++def _s(v):
++    if -128 <= v <= 127: return struct.pack('<b', v)
++    if -32768 <= v <= 32767: return struct.pack('<h', v)
++    return struct.pack('<i', v)
++def _u(v):
++    if v <= 0xFF: return bytes([v])
++    if v <= 0xFFFF: return struct.pack('<H', v)
++    return struct.pack('<I', v)
++def item(tag, data, c=''):
++    n = {0:0,1:1,2:2,4:3}[len(data)]
++    D.append((bytes([tag | n]) + data, c))
++def UP(v,c=''):   item(0x04, _u(v), c or f'Usage Page (0x{v:02X})')
++def U(v,c=''):    item(0x08, _u(v) if v <= 0xFFFF else struct.pack('<I', v), c or f'Usage (0x{v:02X})')
++def ORD(n):       item(0x08, struct.pack('<I', (0x0A << 16) | n), f'Usage (Ordinal {n})')
++def UMIN(v):      item(0x18, _u(v), f'Usage Minimum ({v})')
++def UMAX(v):      item(0x28, _u(v), f'Usage Maximum ({v})')
++def LMIN(v):      item(0x14, _s(v), f'Logical Minimum ({v})')
++def LMAX(v):      item(0x24, _s(v), f'Logical Maximum ({v})')
++def PMIN(v):      item(0x34, _s(v), f'Physical Minimum ({v})')
++def PMAX(v):      item(0x44, _s(v), f'Physical Maximum ({v})')
++def UNIT(v):      item(0x64, _u(v) if v else b'\x00', f'Unit (0x{v:X})')
++def EXP(v):       item(0x54, struct.pack('<b', v), f'Unit Exponent ({v})')
++def RSIZE(v):     item(0x74, _u(v), f'Report Size ({v})')
++def RCNT(v):      item(0x94, _u(v), f'Report Count ({v})')
++def RID(v):       item(0x84, _u(v), f'Report ID ({v})')
++def IN(v):        item(0x80, bytes([v]), f'Input (0x{v:02X})')
++def OUT(v):       item(0x90, bytes([v]), f'Output (0x{v:02X})')
++def FEAT(v):      item(0xB0, bytes([v]), f'Feature (0x{v:02X})')
++def COLL(v,c=''): item(0xA0, bytes([v]), c or f'Collection (0x{v:02X})')
++def END(c=''):    D.append((b'\xC0', c or 'End Collection'))
++def comment(c):   D.append((b'', c))
++
++def range_(lo, hi, size, count=1, plo=None, phi=None):
++    LMIN(lo); LMAX(hi)
++    if plo is not None: PMIN(plo); PMAX(phi)
++    RSIZE(size); RCNT(count)
++
++TIME_MS = lambda: (UNIT(0x1003), EXP(-3))
++NO_UNIT = lambda: (EXP(0), UNIT(0))
++
++EFFECT_TYPES = [(0x26,'ET Constant Force'),(0x30,'ET Square'),(0x31,'ET Sine'),(0x32,'ET Triangle'),
++                (0x40,'ET Spring'),(0x41,'ET Damper'),(0x42,'ET Inertia'),(0x43,'ET Friction')]
++def effect_type_field(kind):
++    U(0x25,'Usage (Effect Type)')
++    COLL(0x02)
++    for u,n in EFFECT_TYPES: U(u,f'Usage ({n})')
++    range_(1, len(EFFECT_TYPES), 8, 1)
++    kind(0x00)
++    END()
++
++def ebi(kind, lo=1):
++    U(0x22,'Usage (Effect Block Index)')
++    range_(lo, 8, 8, 1)
++    kind(0x02)
++
++# ───────────────────────────── joystick input (report 1) ─────────────────────────────
++comment('INPUT REPORT (ID 0x01): steering, throttle, brake, clutch, 8 buttons, gear')
++UP(0x01,'Usage Page (Generic Desktop)'); U(0x04,'Usage (Joystick)'); COLL(0x01,'Collection (Application)')
++RID(1)
++U(0x30,'Usage (X) steering');   range_(-32767,32767,16); IN(0x02)
++U(0x31,'Usage (Y) throttle');   range_(0,32767,16);      IN(0x02)
++U(0x32,'Usage (Z) brake');      range_(0,32767,16);      IN(0x02)
++U(0x33,'Usage (Rx) clutch');    range_(0,32767,16);      IN(0x02)
++UP(0x09,'Usage Page (Button)'); UMIN(1); UMAX(8); range_(0,1,1,8); IN(0x02)
++UP(0x01,'Usage Page (Generic Desktop)'); U(0x39,'Usage (Hat switch) - used for gear'); range_(0,7,8,1); IN(0x42)
++
++# ───────────────────────────── PID ─────────────────────────────
++UP(0x0F,'Usage Page (Physical Interface Device)')
++
++comment('PID State Report (INPUT, ID 0x0C)')
++U(0x92,'Usage (PID State Report)'); COLL(0x02); RID(0x0C)
++U(0x9F); U(0xA0); U(0xA4); U(0xA5); U(0xA6)
++range_(0,1,1,5,0,1); IN(0x02)
++RCNT(3); IN(0x03)
++U(0x94,'Usage (Effect Playing)'); range_(0,1,1,1); IN(0x02)
++U(0x22,'Usage (Effect Block Index)'); range_(0,8,7,1); IN(0x02)
++END()
++
++comment('Set Effect Report (OUTPUT, ID 0x02)')
++U(0x21,'Usage (Set Effect Report)'); COLL(0x02); RID(0x02)
++ebi(OUT)
++effect_type_field(OUT)
++U(0x50,'Usage (Duration)'); U(0x54,'Usage (Trigger Repeat Interval)'); U(0x51,'Usage (Sample Period)')
++TIME_MS(); range_(0,32767,16,3,0,32767); OUT(0x02); NO_UNIT()
++U(0x52,'Usage (Gain)'); range_(0,255,8,1,0,255); OUT(0x02)
++U(0x53,'Usage (Trigger Button)'); range_(0,8,8,1,0,8); OUT(0x02)
++U(0x55,'Usage (Axes Enable)'); COLL(0x02)
++UP(0x01); U(0x30,'Usage (X)'); U(0x31,'Usage (Y)'); range_(0,1,1,2); OUT(0x02)
++END()
++UP(0x0F); U(0x56,'Usage (Direction Enable)'); range_(0,1,1,1); OUT(0x02)
++RCNT(5); OUT(0x03)
++U(0x57,'Usage (Direction)'); COLL(0x02)
++ORD(1); ORD(2)
++UNIT(0x14); EXP(-2); range_(0,35999,16,2,0,35999); OUT(0x02); NO_UNIT()
++END()
++END()
++
++comment('Set Envelope Report (OUTPUT, ID 0x03)')
++U(0x5A,'Usage (Set Envelope Report)'); COLL(0x02); RID(0x03)
++ebi(OUT)
++U(0x5B,'Usage (Attack Level)'); U(0x5D,'Usage (Fade Level)'); range_(0,10000,16,2); OUT(0x02)
++U(0x5C,'Usage (Attack Time)'); U(0x5E,'Usage (Fade Time)')
++TIME_MS(); range_(0,32767,16,2); OUT(0x02); NO_UNIT()
++END()
++
++comment('Set Condition Report (OUTPUT, ID 0x04)')
++U(0x5F,'Usage (Set Condition Report)'); COLL(0x02); RID(0x04)
++ebi(OUT)
++U(0x23,'Usage (Parameter Block Offset)'); range_(0,1,4,1); OUT(0x02)
++U(0x58,'Usage (Type Specific Block Offset)'); COLL(0x02); ORD(1); ORD(2); range_(0,3,2,2); OUT(0x02); END()
++U(0x60,'Usage (CP Offset)'); range_(-10000,10000,16,1); OUT(0x02)
++U(0x61,'Usage (Positive Coefficient)'); U(0x62,'Usage (Negative Coefficient)'); range_(-10000,10000,16,2); OUT(0x02)
++U(0x63,'Usage (Positive Saturation)'); U(0x64,'Usage (Negative Saturation)'); range_(0,10000,16,2); OUT(0x02)
++U(0x65,'Usage (Dead Band)'); range_(0,10000,16,1); OUT(0x02)
++END()
++
++comment('Set Periodic Report (OUTPUT, ID 0x05)')
++U(0x6E,'Usage (Set Periodic Report)'); COLL(0x02); RID(0x05)
++ebi(OUT)
++U(0x70,'Usage (Magnitude)'); range_(0,10000,16,1); OUT(0x02)
++U(0x6F,'Usage (Offset)'); range_(-10000,10000,16,1); OUT(0x02)
++U(0x71,'Usage (Phase)'); UNIT(0x14); EXP(-2); range_(0,35999,16,1,0,35999); OUT(0x02); NO_UNIT()
++U(0x72,'Usage (Period)'); TIME_MS(); range_(0,32767,16,1); OUT(0x02); NO_UNIT()
++END()
++
++comment('Set Constant Force Report (OUTPUT, ID 0x06)')
++U(0x73,'Usage (Set Constant Force Report)'); COLL(0x02); RID(0x06)
++ebi(OUT)
++U(0x70,'Usage (Magnitude)'); range_(-10000,10000,16,1); OUT(0x02)
++END()
++
++comment('Effect Operation Report (OUTPUT, ID 0x07)')
++U(0x77,'Usage (Effect Operation Report)'); COLL(0x02); RID(0x07)
++ebi(OUT)
++U(0x78,'Usage (Effect Operation)'); COLL(0x02)
++U(0x79,'Usage (Op Effect Start)'); U(0x7A,'Usage (Op Effect Start Solo)'); U(0x7B,'Usage (Op Effect Stop)')
++range_(1,3,8,1); OUT(0x00)
++END()
++U(0x7C,'Usage (Loop Count)'); range_(0,255,8,1); OUT(0x02)
++END()
++
++comment('PID Device Control Report (OUTPUT, ID 0x08)')
++U(0x95,'Usage (PID Device Control Report)'); COLL(0x02); RID(0x08)
++U(0x96,'Usage (PID Device Control)'); COLL(0x02)
++U(0x97,'Usage (DC Enable Actuators)'); U(0x98,'Usage (DC Disable Actuators)'); U(0x99,'Usage (DC Stop All Effects)')
++U(0x9A,'Usage (DC Device Reset)'); U(0x9B,'Usage (DC Device Pause)'); U(0x9C,'Usage (DC Device Continue)')
++range_(1,6,8,1); OUT(0x00)
++END()
++END()
++
++comment('Device Gain Report (OUTPUT, ID 0x09)')
++U(0x7D,'Usage (Device Gain Report)'); COLL(0x02); RID(0x09)
++U(0x7E,'Usage (Device Gain)'); range_(0,255,8,1); OUT(0x02)
++END()
++
++comment('Create New Effect Report (FEATURE, ID 0x0A)')
++U(0xAB,'Usage (Create New Effect Report)'); COLL(0x02); RID(0x0A)
++effect_type_field(FEAT)
++U(0x3B,'Usage (Byte Count)'); range_(0,511,10,1,0,511); FEAT(0x02)
++RSIZE(6); FEAT(0x01)
++END()
++
++comment('PID Block Load Report (FEATURE, ID 0x0B)')
++U(0x89,'Usage (PID Block Load Report)'); COLL(0x02); RID(0x0B)
++ebi(FEAT, lo=0)
++U(0x8B,'Usage (Block Load Status)'); COLL(0x02)
++U(0x8C,'Usage (Block Load Success)'); U(0x8D,'Usage (Block Load Full)'); U(0x8E,'Usage (Block Load Error)')
++range_(1,3,8,1); FEAT(0x00)
++END()
++U(0xAC,'Usage (RAM Pool Available)'); range_(0,65535,16,1); FEAT(0x02)
++END()
++
++comment('PID Pool Report (FEATURE, ID 0x0D)')
++U(0x7F,'Usage (PID Pool Report)'); COLL(0x02); RID(0x0D)
++U(0x80,'Usage (RAM Pool Size)'); range_(0,65535,16,1); FEAT(0x02)
++U(0x83,'Usage (Simultaneous Effects Max)'); range_(0,255,8,1); FEAT(0x02)
++U(0xA9,'Usage (Device Managed Pool)'); U(0xAA,'Usage (Shared Parameter Blocks)'); range_(0,1,1,2); FEAT(0x02)
++RCNT(6); FEAT(0x03)
++END()
++
++comment('PID Block Free Report (OUTPUT, ID 0x0E)')
++U(0x90,'Usage (PID Block Free Report)'); COLL(0x02); RID(0x0E)
++ebi(OUT)
++END()
++
++END('End Collection (Application)')
++
++RAW = b''.join(b for b,_ in D)
++
++def emit_c():
++    out = []
++    out.append('''#include "usb_hid_desc.h"
++
++/*
++ * USB HID Report Descriptor: joystick/steering wheel + standard USB PID
++ * (Physical Interface Device) force feedback, as required by Windows DirectInput.
++ *
++ * GENERATED by tools/gen_hid_desc.py - edit the generator, not this file.
++ *  Regenerate with:  python3 tools/gen_hid_desc.py .   (run from the repository root)
++ *
++ * Notes that matter for the firmware:
++ *  - "Array" fields (Effect Type, Effect Operation, Device Control, Block Load Status) carry the
++ *    1-based POSITION of the selected usage in the list below, NOT the usage code itself.
++ *      Effect Type : 1=Constant 2=Square 3=Sine 4=Triangle 5=Spring 6=Damper 7=Inertia 8=Friction
++ *      Effect Op   : 1=Start 2=Start Solo 3=Stop
++ *      Device Ctrl : 1=Enable 2=Disable 3=Stop All 4=Reset 5=Pause 6=Continue
++ *      Block Load  : 1=Success 2=Full 3=Error
++ *  - Report layouts must match the structs in usb_hid_desc.h (checked by _Static_asserts there).
++ */
++const uint8_t HID_ReportDescriptor[] = {''')
++    for b,c in D:
++        if not b:
++            out.append(f'\n    /* ── {c} ── */')
++            continue
++        hexs = ', '.join(f'0x{x:02X}' for x in b) + ','
++        out.append(f'    {hexs:<44}/* {c} */')
++    out.append('};\n')
++    out.append('/* HID_REPORT_DESC_SIZE comes from usb_hid_desc_size.h (generated together with this file).\n   If the two ever disagree the build stops here instead of sending a wrong length to Windows. */')
++    out.append('_Static_assert(sizeof(HID_ReportDescriptor) == HID_REPORT_DESC_SIZE,\n               "HID report descriptor length does not match HID_REPORT_DESC_SIZE - rerun tools/gen_hid_desc.py");\n')
++    out.append('const uint16_t HID_ReportDescriptorSize = (uint16_t)sizeof(HID_ReportDescriptor);\n')
++    return '\n'.join(out)
++
++if __name__ == '__main__':
++    import os
++    root = sys.argv[1] if len(sys.argv) > 1 else '.'
++    with open(os.path.join(root, 'Core', 'Src', 'usb_hid_desc.c'), 'w') as f: f.write(emit_c())
++    with open(os.path.join(root, 'Core', 'Inc', 'usb_hid_desc_size.h'), 'w') as f:
++        f.write('/* GENERATED by tools/gen_hid_desc.py - do not edit. */\n#ifndef USB_HID_DESC_SIZE_H\n#define USB_HID_DESC_SIZE_H\n\n'
++                '#define HID_REPORT_DESC_SIZE  %dU   /* bytes in HID_ReportDescriptor */\n\n#endif\n' % len(RAW))
++    if len(sys.argv) > 2:
++        open(sys.argv[2], 'wb').write(RAW)
++    print('descriptor bytes:', len(RAW), file=sys.stderr)
+diff --git a/tools/host_test/inc/stm32f4xx_hal.h b/tools/host_test/inc/stm32f4xx_hal.h
+new file mode 100644
+index 0000000..0f2662d
+--- /dev/null
++++ b/tools/host_test/inc/stm32f4xx_hal.h
+@@ -0,0 +1,3 @@
++#pragma once
++#include <stdint.h>
++uint32_t HAL_GetTick(void);
+diff --git a/tools/host_test/test_ffb_engine.c b/tools/host_test/test_ffb_engine.c
+new file mode 100644
+index 0000000..a65289f
+--- /dev/null
++++ b/tools/host_test/test_ffb_engine.c
+@@ -0,0 +1,147 @@
++/*
++ * Host-side test of the PID force-feedback engine (no hardware needed).
++ * Replays the report sequence Windows/DirectInput sends and checks the torque that comes out.
++ *
++ * Run from the repository root:
++ *   gcc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -g \
++ *       -Itools/host_test/inc -ICore/Inc -IDrivers/CMSIS/Include \
++ *       -IDrivers/CMSIS/Device/ST/STM32F4xx/Include -IDrivers/STM32F4xx_HAL_Driver/Inc \
++ *       tools/host_test/test_ffb_engine.c Core/Src/ffb_engine.c -lm -o /tmp/test_ffb && /tmp/test_ffb
++ */
++#include <stdio.h>
++#include <string.h>
++#include <assert.h>
++#include <math.h>
++#include "ffb_engine.h"
++#include "usb_hid_desc.h"
++#include "config.h"
++
++WheelConfig_t g_cfg;
++static uint32_t g_now = 1000;
++uint32_t HAL_GetTick(void) { return g_now; }
++
++static int fails = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
++
++static void send(void *r, size_t n) { FFB_ProcessReport(((uint8_t*)r)[0], (uint8_t*)r, (uint16_t)n); }
++
++static uint8_t create_effect(uint8_t type_pos) {
++    PID_CreateEffectFeature_t c = { REPORT_ID_CREATE_EFFECT, type_pos, 0 };
++    send(&c, sizeof c);
++    PID_BlockLoad_t bl; FFB_GetBlockLoadReport(&bl);
++    CHECK(bl.report_id == REPORT_ID_BLOCK_LOAD);
++    return (bl.load_status == PID_LOAD_SUCCESS) ? bl.effect_block_index : 0;
++}
++static void set_effect(uint8_t ebi, uint8_t type_pos, uint16_t dur, uint8_t gain) {
++    PID_SetEffect_t e; memset(&e, 0, sizeof e);
++    e.report_id = REPORT_ID_SET_EFFECT; e.effect_block_index = ebi; e.effect_type = type_pos;
++    e.duration = dur; e.gain = gain; e.axes_dir_enable = 0x01;
++    send(&e, sizeof e);
++}
++static void start(uint8_t ebi, uint8_t op) {
++    PID_EffectOperation_t o = { REPORT_ID_OPERATION, ebi, op, 0 }; send(&o, sizeof o);
++}
++
++int main(void)
++{
++    FFB_Init();
++    g_cfg.ffb_strength = 100; g_cfg.spring_gain = 100; g_cfg.damper_gain = 100; g_cfg.friction_gain = 100; g_cfg.inertia_gain = 100;
++
++    /* 1. Pool report sanity */
++    PID_PoolReport_t pool; FFB_GetPidPoolReport(&pool);
++    CHECK(pool.report_id == REPORT_ID_PID_POOL && pool.ram_pool_size == FFB_MAX_EFFECTS && (pool.memory_management & 1));
++
++    /* 2. Constant force: Create -> BlockLoad -> SetEffect -> SetConstant -> Start */
++    uint8_t c = create_effect(PID_ET_CONSTANT);
++    CHECK(c == 1);
++    set_effect(c, PID_ET_CONSTANT, PID_DURATION_INFINITE, 255);
++    PID_SetConstant_t k = { REPORT_ID_SET_CONSTANT, c, 5000 }; send(&k, sizeof k);
++    CHECK(FFB_Calculate(0, 0) == 0);                 /* not started yet */
++    start(c, PID_OP_START);
++    int32_t t = FFB_Calculate(0, 0);
++    printf("constant +5000 -> torque %d\n", t);
++    CHECK(t > 0);
++    PID_SetConstant_t k2 = { REPORT_ID_SET_CONSTANT, c, -5000 }; send(&k2, sizeof k2);
++    CHECK(FFB_Calculate(0, 0) < 0);                  /* sign follows magnitude */
++
++    /* 3. Spring (type position 5) must restore toward centre */
++    uint8_t sp = create_effect(PID_ET_SPRING);
++    CHECK(sp == 2);
++    set_effect(sp, PID_ET_SPRING, PID_DURATION_INFINITE, 255);
++    PID_SetCondition_t sc; memset(&sc, 0, sizeof sc);
++    sc.report_id = REPORT_ID_SET_CONDITION; sc.effect_block_index = sp;
++    sc.positive_coeff = 5000; sc.negative_coeff = 5000;
++    send(&sc, sizeof sc);
++    start(c, PID_OP_STOP);                           /* stop the constant */
++    start(sp, PID_OP_START);
++    int32_t right = FFB_Calculate(100.0f, 0), left = FFB_Calculate(-100.0f, 0);
++    printf("spring: +100deg -> %d, -100deg -> %d\n", right, left);
++    CHECK(right < 0 && left > 0);
++
++    /* 4. Second-axis condition report (block offset 1) must be ignored */
++    PID_SetCondition_t sc2 = sc; sc2.block_offsets = 0x01; sc2.positive_coeff = -9000; sc2.negative_coeff = -9000;
++    send(&sc2, sizeof sc2);
++    CHECK(FFB_Calculate(100.0f, 0) == right);
++
++    /* 5. Block free releases the slot and stops it */
++    PID_BlockFree_t bf = { REPORT_ID_BLOCK_FREE, sp }; send(&bf, sizeof bf);
++    CHECK(FFB_Calculate(100.0f, 0) == 0);
++    PID_BlockLoad_t bl; FFB_GetBlockLoadReport(&bl);
++    CHECK(bl.ram_pool_avail == FFB_MAX_EFFECTS - 1);
++
++    /* 6. Unsupported effect type (ramp = not in list, position 0 / 9) is refused */
++    PID_CreateEffectFeature_t bad = { REPORT_ID_CREATE_EFFECT, 9, 0 }; send(&bad, sizeof bad);
++    FFB_GetBlockLoadReport(&bl);
++    CHECK(bl.load_status == PID_LOAD_ERROR && bl.effect_block_index == 0);
++
++    /* 7. Fill the table: 8 effects, 9th reports FULL */
++    FFB_Init();
++    for (int i = 0; i < FFB_MAX_EFFECTS; i++) CHECK(create_effect(PID_ET_DAMPER) == i + 1);
++    PID_CreateEffectFeature_t one = { REPORT_ID_CREATE_EFFECT, PID_ET_DAMPER, 0 }; send(&one, sizeof one);
++    FFB_GetBlockLoadReport(&bl);
++    CHECK(bl.load_status == PID_LOAD_FULL);
++
++    /* 8. Device control: values are positions, not bit masks */
++    FFB_Init();
++    PID_DeviceControl_t dc = { REPORT_ID_DEVICE_CTRL, PID_DC_DISABLE_ACTUATORS }; send(&dc, sizeof dc);
++    CHECK(g_ffb_enabled == 0);
++    dc.control = PID_DC_ENABLE_ACTUATORS; send(&dc, sizeof dc);
++    CHECK(g_ffb_enabled == 1);
++    c = create_effect(PID_ET_CONSTANT); set_effect(c, PID_ET_CONSTANT, PID_DURATION_INFINITE, 255);
++    PID_SetConstant_t k3 = { REPORT_ID_SET_CONSTANT, c, 4000 }; send(&k3, sizeof k3);
++    start(c, PID_OP_START);
++    CHECK(FFB_Calculate(0, 0) > 0);
++    dc.control = PID_DC_DEVICE_PAUSE; send(&dc, sizeof dc);
++    CHECK(FFB_Calculate(0, 0) == 0);
++    PID_State_t st; FFB_GetPidStateReport(&st);
++    CHECK((st.flags & 1) && st.report_id == REPORT_ID_PID_STATE);
++    dc.control = PID_DC_DEVICE_CONTINUE; send(&dc, sizeof dc);
++    CHECK(FFB_Calculate(0, 0) > 0);
++    FFB_GetPidStateReport(&st);
++    CHECK((st.playing_ebi & 1) && (st.playing_ebi >> 1) == c);
++    dc.control = PID_DC_STOP_ALL_EFFECTS; send(&dc, sizeof dc);
++    CHECK(FFB_Calculate(0, 0) == 0 && g_ffb_enabled == 1);   /* stop-all must NOT disable the device */
++
++    /* 9. Per-effect gain and device gain */
++    set_effect(c, PID_ET_CONSTANT, PID_DURATION_INFINITE, 128);
++    start(c, PID_OP_START);
++    int32_t half = FFB_Calculate(0, 0);
++    set_effect(c, PID_ET_CONSTANT, PID_DURATION_INFINITE, 255);
++    int32_t full = FFB_Calculate(0, 0);
++    printf("effect gain 128 -> %d, 255 -> %d\n", half, full);
++    CHECK(half > 0 && half < full);
++    PID_DeviceGain_t dg = { REPORT_ID_DEVICE_GAIN, 100 }; send(&dg, sizeof dg);
++    CHECK(FFB_Calculate(0, 0) < full);
++
++    /* 10. Finite duration expires */
++    g_now = 5000; FFB_Init();
++    c = create_effect(PID_ET_CONSTANT); set_effect(c, PID_ET_CONSTANT, 200, 255);
++    PID_SetConstant_t k4 = { REPORT_ID_SET_CONSTANT, c, 3000 }; send(&k4, sizeof k4);
++    start(c, PID_OP_START);
++    CHECK(FFB_Calculate(0, 0) > 0);
++    g_now += 250;
++    CHECK(FFB_Calculate(0, 0) == 0);
++
++    printf(fails ? "\n%d CHECK(S) FAILED\n" : "\nALL ENGINE CHECKS PASSED\n", fails);
++    return fails != 0;
++}

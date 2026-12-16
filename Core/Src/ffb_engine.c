@@ -10,12 +10,13 @@
 uint8_t g_ffb_device_gain = 255;
 uint8_t g_ffb_enabled     = 1;
 
+static uint8_t      s_paused = 0;          /* Device Control: pause/continue    */
 static FFB_Effect_t s_effects[FFB_MAX_EFFECTS];
 
 static PID_BlockLoad_t s_block_load = {
     .report_id          = REPORT_ID_BLOCK_LOAD,
     .effect_block_index = 0,
-    .load_status        = 1,
+    .load_status        = PID_LOAD_SUCCESS,
     .ram_pool_avail     = FFB_MAX_EFFECTS
 };
 
@@ -34,13 +35,21 @@ static uint16_t count_free_slots(void)
 void FFB_Init(void)
 {
     memset(s_effects, 0, sizeof(s_effects));
+    s_paused = 0;
     s_block_load.report_id          = REPORT_ID_BLOCK_LOAD;
     s_block_load.effect_block_index = 0;
-    s_block_load.load_status        = 1;
+    s_block_load.load_status        = PID_LOAD_SUCCESS;
     s_block_load.ram_pool_avail     = FFB_MAX_EFFECTS;
 }
 
 /* ── Slot management ─────────────────────────────────────────────────────── */
+static void reset_slot(FFB_Effect_t *e)
+{
+    memset(e, 0, sizeof(*e));
+    e->state = FFB_STATE_ALLOCATED;
+    e->gain  = 255;
+}
+
 int8_t FFB_AllocEffect(void)
 {
     uint32_t now = HAL_GetTick();
@@ -48,44 +57,54 @@ int8_t FFB_AllocEffect(void)
     for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
         /* Accept a FREE slot immediately */
         if (s_effects[i].state == FFB_STATE_FREE) {
-            memset(&s_effects[i], 0, sizeof(FFB_Effect_t));
-            s_effects[i].state = FFB_STATE_ALLOCATED;
-            return (int8_t)i;
-        }
-
-        /* Also reclaim an ALLOCATED-but-expired slot.
-           Without this, a game that allocates all 8 effects and lets them
-           expire naturally will get "effect table full" on the next alloc. */
-        if ((s_effects[i].state & FFB_STATE_PLAYING) &&
-            s_effects[i].duration_ms != 0xFFFFFFFF &&
-            (now - s_effects[i].start_ms) >= s_effects[i].duration_ms) {
-            memset(&s_effects[i], 0, sizeof(FFB_Effect_t));
-            s_effects[i].state = FFB_STATE_ALLOCATED;
+            reset_slot(&s_effects[i]);
             return (int8_t)i;
         }
     }
-    return -1;   /* all 8 slots genuinely in use */
+
+    /* Table full: reclaim a slot whose effect has finished playing.
+       Without this, a game that never frees its effects would eventually
+       get "effect table full".                                            */
+    for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
+        if ((s_effects[i].state & FFB_STATE_PLAYING) &&
+            s_effects[i].duration_ms != 0xFFFFFFFF &&
+            (now - s_effects[i].start_ms) >= s_effects[i].duration_ms) {
+            reset_slot(&s_effects[i]);
+            return (int8_t)i;
+        }
+    }
+    return -1;   /* all slots genuinely in use */
 }
 
 void FFB_FreeEffect(uint8_t idx)
 {
     if (idx < FFB_MAX_EFFECTS)
-        s_effects[idx].state = FFB_STATE_FREE;
+        memset(&s_effects[idx], 0, sizeof(FFB_Effect_t));   /* state = FFB_STATE_FREE */
 }
 
+/* Effect Type is an HID *array* field: the host sends the 1-based position of
+   the chosen usage in the descriptor's list (PID_ET_*), not the usage code.  */
 static uint8_t map_et(uint8_t pid_et)
 {
     switch (pid_et) {
-        case 0x26: return FFB_ET_SPRING;
-        case 0x27: return FFB_ET_DAMPER;
-        case 0x28: return FFB_ET_INERTIA;
-        case 0x29: return FFB_ET_FRICTION;
-        case 0x24: return FFB_ET_CONSTANT;
-        case 0x2F: return FFB_ET_SQUARE;
-        case 0x30: return FFB_ET_SINE;
-        case 0x31: return FFB_ET_TRIANGLE;
-        default:   return FFB_ET_NONE;
+        case PID_ET_CONSTANT: return FFB_ET_CONSTANT;
+        case PID_ET_SQUARE:   return FFB_ET_SQUARE;
+        case PID_ET_SINE:     return FFB_ET_SINE;
+        case PID_ET_TRIANGLE: return FFB_ET_TRIANGLE;
+        case PID_ET_SPRING:   return FFB_ET_SPRING;
+        case PID_ET_DAMPER:   return FFB_ET_DAMPER;
+        case PID_ET_INERTIA:  return FFB_ET_INERTIA;
+        case PID_ET_FRICTION: return FFB_ET_FRICTION;
+        default:              return FFB_ET_NONE;
     }
+}
+
+/* Convert a 1-based Effect Block Index from a report into a slot index.
+   Returns -1 if out of range.                                            */
+static int slot_from_ebi(uint8_t ebi)
+{
+    if (ebi < 1 || ebi > FFB_MAX_EFFECTS) return -1;
+    return (int)ebi - 1;
 }
 
 void FFB_GetBlockLoadReport(PID_BlockLoad_t *out_report)
@@ -102,7 +121,22 @@ void FFB_GetPidPoolReport(PID_PoolReport_t *out_report)
     out_report->report_id         = REPORT_ID_PID_POOL;
     out_report->ram_pool_size     = FFB_MAX_EFFECTS;
     out_report->max_simultaneous  = FFB_MAX_EFFECTS;
-    out_report->memory_management = 1; /* Device Managed Pool */
+    out_report->memory_management = 0x01; /* bit0: Device Managed Pool */
+}
+
+void FFB_GetPidStateReport(PID_State_t *out_report)
+{
+    if (!out_report) return;
+    uint8_t playing = 0, ebi = 0;
+    for (int i = 0; i < FFB_MAX_EFFECTS; i++) {
+        if (s_effects[i].state & FFB_STATE_PLAYING) { playing = 1; ebi = (uint8_t)(i + 1); break; }
+    }
+    out_report->report_id = REPORT_ID_PID_STATE;
+    out_report->flags     = (uint8_t)((s_paused ? 0x01 : 0) |
+                                      (g_ffb_enabled ? 0x02 : 0) |   /* actuators enabled */
+                                      0x04 |                          /* safety switch on  */
+                                      (g_ffb_enabled ? 0x10 : 0));    /* actuator power    */
+    out_report->playing_ebi = (uint8_t)((playing ? 0x01 : 0) | (ebi << 1));
 }
 
 /* ── Process incoming PID report ─────────────────────────────────────────── */
@@ -112,102 +146,140 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
 
     case REPORT_ID_CREATE_EFFECT: {
         if (len < 2) break;
-        int8_t idx = FFB_AllocEffect();
         s_block_load.report_id = REPORT_ID_BLOCK_LOAD;
-        if (idx >= 0) {
-            s_effects[idx].type = map_et(data[1]);
-            s_block_load.effect_block_index = (uint8_t)(idx + 1);
-            s_block_load.load_status = 1; /* Success */
-        } else {
+        uint8_t type = map_et(data[1]);
+        if (type == FFB_ET_NONE) {                 /* effect type we do not implement */
             s_block_load.effect_block_index = 0;
-            s_block_load.load_status = 2; /* Full */
+            s_block_load.load_status = PID_LOAD_ERROR;
+        } else {
+            int8_t idx = FFB_AllocEffect();
+            if (idx >= 0) {
+                s_effects[idx].type = type;
+                s_block_load.effect_block_index = (uint8_t)(idx + 1);
+                s_block_load.load_status = PID_LOAD_SUCCESS;
+            } else {
+                s_block_load.effect_block_index = 0;
+                s_block_load.load_status = PID_LOAD_FULL;
+            }
         }
         s_block_load.ram_pool_avail = count_free_slots();
         break;
     }
+
     case REPORT_ID_SET_EFFECT: {
         if (len < sizeof(PID_SetEffect_t)) break;
-        PID_SetEffect_t *r = (PID_SetEffect_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
-        s_effects[idx].type        = map_et(r->effect_type);
-        s_effects[idx].duration_ms = (r->duration == 0xFFFF) ? 0xFFFFFFFF
-                                     : (uint32_t)r->duration;
+        const PID_SetEffect_t *r = (const PID_SetEffect_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        FFB_Effect_t *e = &s_effects[idx];
+        if (e->state == FFB_STATE_FREE) reset_slot(e);      /* host skipped Create: be lenient */
+        uint8_t type = map_et(r->effect_type);
+        if (type != FFB_ET_NONE) e->type = type;
+        e->duration_ms = (r->duration >= PID_DURATION_INFINITE) ? 0xFFFFFFFF
+                                                                 : (uint32_t)r->duration;
+        e->gain = r->gain;
         break;
     }
+
     case REPORT_ID_SET_CONDITION: {
         if (len < sizeof(PID_SetCondition_t)) break;
-        PID_SetCondition_t *r = (PID_SetCondition_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
-        s_effects[idx].offset         = r->cp_offset;
-        s_effects[idx].positive_coeff = r->positive_coeff;
-        s_effects[idx].negative_coeff = r->negative_coeff;
-        s_effects[idx].deadband       = r->dead_band;
+        const PID_SetCondition_t *r = (const PID_SetCondition_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        /* One report per axis; this is a single-axis wheel, so only axis 0 (X) counts. */
+        if ((r->block_offsets & 0x0F) != 0) break;
+        FFB_Effect_t *e = &s_effects[idx];
+        e->offset         = r->cp_offset;
+        e->positive_coeff = r->positive_coeff;
+        e->negative_coeff = r->negative_coeff;
+        e->deadband       = r->dead_band;
         break;
     }
+
     case REPORT_ID_SET_CONSTANT: {
         if (len < sizeof(PID_SetConstant_t)) break;
-        PID_SetConstant_t *r = (PID_SetConstant_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
+        const PID_SetConstant_t *r = (const PID_SetConstant_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
         s_effects[idx].magnitude = r->magnitude;
         break;
     }
+
     case REPORT_ID_SET_PERIODIC: {
         if (len < sizeof(PID_SetPeriodic_t)) break;
-        PID_SetPeriodic_t *r = (PID_SetPeriodic_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
-        s_effects[idx].magnitude = r->magnitude;
+        const PID_SetPeriodic_t *r = (const PID_SetPeriodic_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        s_effects[idx].magnitude = (int16_t)r->magnitude;
         s_effects[idx].offset    = r->offset;
         s_effects[idx].phase     = r->phase;
         s_effects[idx].period_ms = r->period;
         break;
     }
+
     case REPORT_ID_SET_ENVELOPE: {
         if (len < sizeof(PID_SetEnvelope_t)) break;
-        PID_SetEnvelope_t *r = (PID_SetEnvelope_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
-        s_effects[idx].attack_level = r->attack_level;
-        s_effects[idx].fade_level   = r->fade_level;
+        const PID_SetEnvelope_t *r = (const PID_SetEnvelope_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        s_effects[idx].attack_level = (int16_t)r->attack_level;
+        s_effects[idx].fade_level   = (int16_t)r->fade_level;
         s_effects[idx].attack_time  = r->attack_time;
         s_effects[idx].fade_time    = r->fade_time;
         break;
     }
+
     case REPORT_ID_OPERATION: {
         if (len < sizeof(PID_EffectOperation_t)) break;
-        PID_EffectOperation_t *r = (PID_EffectOperation_t*)data;
-        uint8_t idx = r->effect_block_index - 1;
-        if (idx >= FFB_MAX_EFFECTS) break;
+        const PID_EffectOperation_t *r = (const PID_EffectOperation_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
         switch (r->operation) {
-            case 1: case 2:
-                if (r->operation == 2)
+            case PID_OP_START:
+            case PID_OP_START_SOLO:
+                if (s_effects[idx].state == FFB_STATE_FREE) break;   /* never created */
+                if (r->operation == PID_OP_START_SOLO)
                     for (int i = 0; i < FFB_MAX_EFFECTS; i++)
-                        if (i != idx) s_effects[i].state &= ~FFB_STATE_PLAYING;
+                        if (i != idx) s_effects[i].state &= (uint8_t)~FFB_STATE_PLAYING;
                 s_effects[idx].state   |= FFB_STATE_PLAYING;
                 s_effects[idx].start_ms = HAL_GetTick();
                 break;
-            case 3:
-                s_effects[idx].state &= ~FFB_STATE_PLAYING;
+            case PID_OP_STOP:
+                s_effects[idx].state &= (uint8_t)~FFB_STATE_PLAYING;
                 break;
         }
         break;
     }
-    case REPORT_ID_DEVICE_CTRL: {
-        if (len < 2) break;
-        uint8_t ctrl = data[1];
-        if (ctrl & 0x01) g_ffb_enabled = 1;
-        if (ctrl & 0x02) g_ffb_enabled = 0;
-        if (ctrl & 0x04)
-            for (int i = 0; i < FFB_MAX_EFFECTS; i++)
-                s_effects[i].state &= ~FFB_STATE_PLAYING;
-        if (ctrl & 0x08) { FFB_Init(); g_ffb_enabled = 1; }
+
+    case REPORT_ID_BLOCK_FREE: {
+        if (len < sizeof(PID_BlockFree_t)) break;
+        const PID_BlockFree_t *r = (const PID_BlockFree_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        FFB_FreeEffect((uint8_t)idx);
         break;
     }
+
+    case REPORT_ID_DEVICE_CTRL: {
+        if (len < sizeof(PID_DeviceControl_t)) break;
+        /* Array field: the value is the selector's position, not a bit mask. */
+        switch (((const PID_DeviceControl_t *)data)->control) {
+            case PID_DC_ENABLE_ACTUATORS:  g_ffb_enabled = 1; break;
+            case PID_DC_DISABLE_ACTUATORS: g_ffb_enabled = 0; break;
+            case PID_DC_STOP_ALL_EFFECTS:
+                for (int i = 0; i < FFB_MAX_EFFECTS; i++)
+                    s_effects[i].state &= (uint8_t)~FFB_STATE_PLAYING;
+                break;
+            case PID_DC_DEVICE_RESET:      FFB_Init(); g_ffb_enabled = 1; g_ffb_device_gain = 255; break;
+            case PID_DC_DEVICE_PAUSE:      s_paused = 1; break;
+            case PID_DC_DEVICE_CONTINUE:   s_paused = 0; break;
+        }
+        break;
+    }
+
     case REPORT_ID_DEVICE_GAIN:
-        if (len >= 2) g_ffb_device_gain = data[1];
+        if (len >= sizeof(PID_DeviceGain_t))
+            g_ffb_device_gain = ((const PID_DeviceGain_t *)data)->gain;
         break;
     }
 }
@@ -371,7 +443,7 @@ static int32_t calc_effect(FFB_Effect_t *e, float angle,
 /* ── Main calculation with validated mixing ─────────────────────────────── */
 int32_t FFB_Calculate(float wheel_angle_deg, float wheel_velocity)
 {
-    if (!g_ffb_enabled) return 0;
+    if (!g_ffb_enabled || s_paused) return 0;
 
     uint32_t now = HAL_GetTick();
 
@@ -392,6 +464,7 @@ int32_t FFB_Calculate(float wheel_angle_deg, float wheel_velocity)
         }
 
         int32_t t = calc_effect(e, wheel_angle_deg, wheel_velocity, now);
+        t = (t * (int32_t)e->gain) / 255;       /* per-effect gain from Set Effect */
 
         /* Route to correct bucket */
         if (e->type == FFB_ET_SPRING) {
