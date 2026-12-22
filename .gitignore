@@ -10,3 +10,9 @@ Release/
 Thumbs.db
 *.swp
 .vscode/settings.json
+
+# ── Local build / flasher output ─────────────────────────────────────────
+build/
+flash_log.txt
+flash_failures.log
+__pycache__/

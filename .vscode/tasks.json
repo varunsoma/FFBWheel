@@ -1,0 +1,59 @@
+{
+  // Build / flash tasks. Needs the Arm GNU Toolchain (arm-none-eabi-gcc) on PATH - see BUILDING.md.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build (Release)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/build.ps1", "-Config", "Release"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Build (Debug)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/build.ps1", "-Config", "Debug"],
+      "group": "build",
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Clean + Build (Release)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/build.ps1", "-Config", "Release", "-Clean"],
+      "group": "build",
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Regenerate HID descriptor",
+      "type": "shell",
+      "command": "python",
+      "args": ["tools/gen_hid_desc.py", "."],
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash over USB DFU (board in DFU mode)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/tools/flash_chunks.ps1", "-Bin", "${workspaceFolder}/build/Release/FFBWheel.bin"],
+      "dependsOn": "Build (Release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "Check wheel: raw HID / PID handshake",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/tools/hid_probe.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Check wheel: what DirectInput sees",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/tools/di_probe.ps1"],
+      "problemMatcher": []
+    }
+  ]
+}

@@ -10,7 +10,7 @@
  * Notes that matter for the firmware:
  *  - "Array" fields (Effect Type, Effect Operation, Device Control, Block Load Status) carry the
  *    1-based POSITION of the selected usage in the list below, NOT the usage code itself.
- *      Effect Type : 1=Constant 2=Square 3=Sine 4=Triangle 5=Spring 6=Damper 7=Inertia 8=Friction
+ *      Effect Type : 1=Constant 2=Ramp 3=Square 4=Sine 5=Triangle 6=SawUp 7=SawDown 8=Spring 9=Damper 10=Inertia 11=Friction
  *      Effect Op   : 1=Start 2=Start Solo 3=Stop
  *      Device Ctrl : 1=Enable 2=Disable 3=Stop All 4=Reset 5=Pause 6=Continue
  *      Block Load  : 1=Success 2=Full 3=Error
@@ -85,12 +85,16 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x94,                                 /* Usage (Effect Playing) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x25, 0x01,                                 /* Logical Maximum (1) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x45, 0x01,                                 /* Physical Maximum (1) */
     0x75, 0x01,                                 /* Report Size (1) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x81, 0x02,                                 /* Input (0x02) */
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
-    0x15, 0x00,                                 /* Logical Minimum (0) */
+    0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x07,                                 /* Report Size (7) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x81, 0x02,                                 /* Input (0x02) */
@@ -103,21 +107,28 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x25,                                 /* Usage (Effect Type) */
     0xA1, 0x02,                                 /* Collection (0x02) */
     0x09, 0x26,                                 /* Usage (ET Constant Force) */
+    0x09, 0x27,                                 /* Usage (ET Ramp) */
     0x09, 0x30,                                 /* Usage (ET Square) */
     0x09, 0x31,                                 /* Usage (ET Sine) */
     0x09, 0x32,                                 /* Usage (ET Triangle) */
+    0x09, 0x33,                                 /* Usage (ET Sawtooth Up) */
+    0x09, 0x34,                                 /* Usage (ET Sawtooth Down) */
     0x09, 0x40,                                 /* Usage (ET Spring) */
     0x09, 0x41,                                 /* Usage (ET Damper) */
     0x09, 0x42,                                 /* Usage (ET Inertia) */
     0x09, 0x43,                                 /* Usage (ET Friction) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
-    0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x25, 0x0B,                                 /* Logical Maximum (11) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x0B,                                 /* Physical Maximum (11) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x00,                                 /* Output (0x00) */
@@ -140,14 +151,14 @@ const uint8_t HID_ReportDescriptor[] = {
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
     0x35, 0x00,                                 /* Physical Minimum (0) */
-    0x46, 0xFF, 0x00,                           /* Physical Maximum (255) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x53,                                 /* Usage (Trigger Button) */
-    0x15, 0x00,                                 /* Logical Minimum (0) */
+    0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
-    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
     0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
@@ -165,9 +176,6 @@ const uint8_t HID_ReportDescriptor[] = {
     0xC0,                                       /* End Collection */
     0x05, 0x0F,                                 /* Usage Page (0x0F) */
     0x09, 0x56,                                 /* Usage (Direction Enable) */
-    0x15, 0x00,                                 /* Logical Minimum (0) */
-    0x25, 0x01,                                 /* Logical Maximum (1) */
-    0x75, 0x01,                                 /* Report Size (1) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x95, 0x05,                                 /* Report Count (5) */
@@ -179,14 +187,27 @@ const uint8_t HID_ReportDescriptor[] = {
     0x65, 0x14,                                 /* Unit (0x14) */
     0x55, 0xFE,                                 /* Unit Exponent (-2) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
-    0x27, 0x9F, 0x8C, 0x00, 0x00,               /* Logical Maximum (35999) */
+    0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
     0x35, 0x00,                                 /* Physical Minimum (0) */
-    0x47, 0x9F, 0x8C, 0x00, 0x00,               /* Physical Maximum (35999) */
-    0x75, 0x10,                                 /* Report Size (16) */
+    0x47, 0xA0, 0x8C, 0x00, 0x00,               /* Physical Maximum (36000) */
+    0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x55, 0x00,                                 /* Unit Exponent (0) */
     0x65, 0x00,                                 /* Unit (0x0) */
+    0xC0,                                       /* End Collection */
+    0x05, 0x0F,                                 /* Usage Page (0x0F) */
+    0x09, 0x58,                                 /* Usage (Type Specific Block Offset) */
+    0xA1, 0x02,                                 /* Collection (0x02) */
+    0x0B, 0x01, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 1) */
+    0x0B, 0x02, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 2) */
+    0x15, 0x00,                                 /* Logical Minimum (0) */
+    0x26, 0xFD, 0x7F,                           /* Logical Maximum (32765) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0xFD, 0x7F,                           /* Physical Maximum (32765) */
+    0x75, 0x10,                                 /* Report Size (16) */
+    0x95, 0x02,                                 /* Report Count (2) */
+    0x91, 0x02,                                 /* Output (0x02) */
     0xC0,                                       /* End Collection */
     0xC0,                                       /* End Collection */
 
@@ -197,6 +218,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -204,6 +227,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x5D,                                 /* Usage (Fade Level) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -213,7 +238,9 @@ const uint8_t HID_ReportDescriptor[] = {
     0x55, 0xFD,                                 /* Unit Exponent (-3) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
-    0x75, 0x10,                                 /* Report Size (16) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0xFF, 0x7F,                           /* Physical Maximum (32767) */
+    0x75, 0x20,                                 /* Report Size (32) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x55, 0x00,                                 /* Unit Exponent (0) */
@@ -227,12 +254,16 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x23,                                 /* Usage (Parameter Block Offset) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
-    0x25, 0x01,                                 /* Logical Maximum (1) */
+    0x25, 0x03,                                 /* Logical Maximum (3) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x45, 0x03,                                 /* Physical Maximum (3) */
     0x75, 0x04,                                 /* Report Size (4) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -242,6 +273,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x0B, 0x02, 0x00, 0x0A, 0x00,               /* Usage (Ordinal 2) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x25, 0x03,                                 /* Logical Maximum (3) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x45, 0x03,                                 /* Physical Maximum (3) */
     0x75, 0x02,                                 /* Report Size (2) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -249,6 +282,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x60,                                 /* Usage (CP Offset) */
     0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x36, 0xF0, 0xD8,                           /* Physical Minimum (-10000) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -256,6 +291,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x62,                                 /* Usage (Negative Coefficient) */
     0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x36, 0xF0, 0xD8,                           /* Physical Minimum (-10000) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -263,12 +300,16 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x64,                                 /* Usage (Negative Saturation) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x65,                                 /* Usage (Dead Band) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -281,18 +322,24 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x70,                                 /* Usage (Magnitude) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x6F,                                 /* Usage (Offset) */
     0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x36, 0xF0, 0xD8,                           /* Physical Minimum (-10000) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -313,7 +360,9 @@ const uint8_t HID_ReportDescriptor[] = {
     0x55, 0xFD,                                 /* Unit Exponent (-3) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x7F,                           /* Logical Maximum (32767) */
-    0x75, 0x10,                                 /* Report Size (16) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0xFF, 0x7F,                           /* Physical Maximum (32767) */
+    0x75, 0x20,                                 /* Report Size (32) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x55, 0x00,                                 /* Unit Exponent (0) */
@@ -327,14 +376,41 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0x09, 0x70,                                 /* Usage (Magnitude) */
     0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
     0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x36, 0xF0, 0xD8,                           /* Physical Minimum (-10000) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
+    0x91, 0x02,                                 /* Output (0x02) */
+    0xC0,                                       /* End Collection */
+
+    /* ── Set Ramp Force Report (OUTPUT, ID 0x0F) ── */
+    0x09, 0x74,                                 /* Usage (Set Ramp Force Report) */
+    0xA1, 0x02,                                 /* Collection (0x02) */
+    0x85, 0x0F,                                 /* Report ID (15) */
+    0x09, 0x22,                                 /* Usage (Effect Block Index) */
+    0x15, 0x01,                                 /* Logical Minimum (1) */
+    0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
+    0x75, 0x08,                                 /* Report Size (8) */
+    0x95, 0x01,                                 /* Report Count (1) */
+    0x91, 0x02,                                 /* Output (0x02) */
+    0x09, 0x75,                                 /* Usage (Ramp Start) */
+    0x09, 0x76,                                 /* Usage (Ramp End) */
+    0x16, 0xF0, 0xD8,                           /* Logical Minimum (-10000) */
+    0x26, 0x10, 0x27,                           /* Logical Maximum (10000) */
+    0x36, 0xF0, 0xD8,                           /* Physical Minimum (-10000) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
+    0x75, 0x10,                                 /* Report Size (16) */
+    0x95, 0x02,                                 /* Report Count (2) */
     0x91, 0x02,                                 /* Output (0x02) */
     0xC0,                                       /* End Collection */
 
@@ -345,6 +421,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -362,17 +440,31 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x7C,                                 /* Usage (Loop Count) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0xFF, 0x00,                           /* Physical Maximum (255) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
     0xC0,                                       /* End Collection */
 
-    /* ── PID Device Control Report (OUTPUT, ID 0x08) ── */
-    0x09, 0x95,                                 /* Usage (PID Device Control Report) */
+    /* ── PID Block Free Report (OUTPUT, ID 0x0E) ── */
+    0x09, 0x90,                                 /* Usage (PID Block Free Report) */
     0xA1, 0x02,                                 /* Collection (0x02) */
-    0x85, 0x08,                                 /* Report ID (8) */
+    0x85, 0x0E,                                 /* Report ID (14) */
+    0x09, 0x22,                                 /* Usage (Effect Block Index) */
+    0x15, 0x01,                                 /* Logical Minimum (1) */
+    0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
+    0x75, 0x08,                                 /* Report Size (8) */
+    0x95, 0x01,                                 /* Report Count (1) */
+    0x91, 0x02,                                 /* Output (0x02) */
+    0xC0,                                       /* End Collection */
+
+    /* ── PID Device Control (OUTPUT, ID 0x08) ── */
     0x09, 0x96,                                 /* Usage (PID Device Control) */
     0xA1, 0x02,                                 /* Collection (0x02) */
+    0x85, 0x08,                                 /* Report ID (8) */
     0x09, 0x97,                                 /* Usage (DC Enable Actuators) */
     0x09, 0x98,                                 /* Usage (DC Disable Actuators) */
     0x09, 0x99,                                 /* Usage (DC Stop All Effects) */
@@ -381,10 +473,11 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x9C,                                 /* Usage (DC Device Continue) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x06,                                 /* Logical Maximum (6) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x06,                                 /* Physical Maximum (6) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x00,                                 /* Output (0x00) */
-    0xC0,                                       /* End Collection */
     0xC0,                                       /* End Collection */
 
     /* ── Device Gain Report (OUTPUT, ID 0x09) ── */
@@ -394,6 +487,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x7E,                                 /* Usage (Device Gain) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0x10, 0x27,                           /* Physical Maximum (10000) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0x91, 0x02,                                 /* Output (0x02) */
@@ -406,19 +501,25 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x25,                                 /* Usage (Effect Type) */
     0xA1, 0x02,                                 /* Collection (0x02) */
     0x09, 0x26,                                 /* Usage (ET Constant Force) */
+    0x09, 0x27,                                 /* Usage (ET Ramp) */
     0x09, 0x30,                                 /* Usage (ET Square) */
     0x09, 0x31,                                 /* Usage (ET Sine) */
     0x09, 0x32,                                 /* Usage (ET Triangle) */
+    0x09, 0x33,                                 /* Usage (ET Sawtooth Up) */
+    0x09, 0x34,                                 /* Usage (ET Sawtooth Down) */
     0x09, 0x40,                                 /* Usage (ET Spring) */
     0x09, 0x41,                                 /* Usage (ET Damper) */
     0x09, 0x42,                                 /* Usage (ET Inertia) */
     0x09, 0x43,                                 /* Usage (ET Friction) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
-    0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x25, 0x0B,                                 /* Logical Maximum (11) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x0B,                                 /* Physical Maximum (11) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0xB1, 0x00,                                 /* Feature (0x00) */
     0xC0,                                       /* End Collection */
+    0x05, 0x01,                                 /* Usage Page (Generic Desktop) - Byte Count lives here */
     0x09, 0x3B,                                 /* Usage (Byte Count) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x01,                           /* Logical Maximum (511) */
@@ -432,12 +533,15 @@ const uint8_t HID_ReportDescriptor[] = {
     0xC0,                                       /* End Collection */
 
     /* ── PID Block Load Report (FEATURE, ID 0x0B) ── */
+    0x05, 0x0F,                                 /* Usage Page (0x0F) */
     0x09, 0x89,                                 /* Usage (PID Block Load Report) */
     0xA1, 0x02,                                 /* Collection (0x02) */
     0x85, 0x0B,                                 /* Report ID (11) */
     0x09, 0x22,                                 /* Usage (Effect Block Index) */
-    0x15, 0x00,                                 /* Logical Minimum (0) */
+    0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x08,                                 /* Logical Maximum (8) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x08,                                 /* Physical Maximum (8) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0xB1, 0x02,                                 /* Feature (0x02) */
@@ -448,6 +552,8 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x8E,                                 /* Usage (Block Load Error) */
     0x15, 0x01,                                 /* Logical Minimum (1) */
     0x25, 0x03,                                 /* Logical Maximum (3) */
+    0x35, 0x01,                                 /* Physical Minimum (1) */
+    0x45, 0x03,                                 /* Physical Maximum (3) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0xB1, 0x00,                                 /* Feature (0x00) */
@@ -455,9 +561,11 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0xAC,                                 /* Usage (RAM Pool Available) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Maximum (65535) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x47, 0xFF, 0xFF, 0x00, 0x00,               /* Physical Maximum (65535) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
-    0xB1, 0x02,                                 /* Feature (0x02) */
+    0xB1, 0x00,                                 /* Feature (0x00) */
     0xC0,                                       /* End Collection */
 
     /* ── PID Pool Report (FEATURE, ID 0x0D) ── */
@@ -467,12 +575,16 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0x80,                                 /* Usage (RAM Pool Size) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x27, 0xFF, 0xFF, 0x00, 0x00,               /* Logical Maximum (65535) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x47, 0xFF, 0xFF, 0x00, 0x00,               /* Physical Maximum (65535) */
     0x75, 0x10,                                 /* Report Size (16) */
     0x95, 0x01,                                 /* Report Count (1) */
     0xB1, 0x02,                                 /* Feature (0x02) */
     0x09, 0x83,                                 /* Usage (Simultaneous Effects Max) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x26, 0xFF, 0x00,                           /* Logical Maximum (255) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x46, 0xFF, 0x00,                           /* Physical Maximum (255) */
     0x75, 0x08,                                 /* Report Size (8) */
     0x95, 0x01,                                 /* Report Count (1) */
     0xB1, 0x02,                                 /* Feature (0x02) */
@@ -480,23 +592,14 @@ const uint8_t HID_ReportDescriptor[] = {
     0x09, 0xAA,                                 /* Usage (Shared Parameter Blocks) */
     0x15, 0x00,                                 /* Logical Minimum (0) */
     0x25, 0x01,                                 /* Logical Maximum (1) */
+    0x35, 0x00,                                 /* Physical Minimum (0) */
+    0x45, 0x01,                                 /* Physical Maximum (1) */
     0x75, 0x01,                                 /* Report Size (1) */
     0x95, 0x02,                                 /* Report Count (2) */
     0xB1, 0x02,                                 /* Feature (0x02) */
-    0x95, 0x06,                                 /* Report Count (6) */
-    0xB1, 0x03,                                 /* Feature (0x03) */
-    0xC0,                                       /* End Collection */
-
-    /* ── PID Block Free Report (OUTPUT, ID 0x0E) ── */
-    0x09, 0x90,                                 /* Usage (PID Block Free Report) */
-    0xA1, 0x02,                                 /* Collection (0x02) */
-    0x85, 0x0E,                                 /* Report ID (14) */
-    0x09, 0x22,                                 /* Usage (Effect Block Index) */
-    0x15, 0x01,                                 /* Logical Minimum (1) */
-    0x25, 0x08,                                 /* Logical Maximum (8) */
-    0x75, 0x08,                                 /* Report Size (8) */
+    0x75, 0x06,                                 /* Report Size (6) */
     0x95, 0x01,                                 /* Report Count (1) */
-    0x91, 0x02,                                 /* Output (0x02) */
+    0xB1, 0x03,                                 /* Feature (0x03) */
     0xC0,                                       /* End Collection */
     0xC0,                                       /* End Collection (Application) */
 };

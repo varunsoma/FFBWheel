@@ -17,6 +17,9 @@
 #define FFB_ET_SQUARE         0x06
 #define FFB_ET_SINE           0x07
 #define FFB_ET_TRIANGLE       0x08
+#define FFB_ET_RAMP           0x09
+#define FFB_ET_SAW_UP         0x0A
+#define FFB_ET_SAW_DOWN       0x0B
 
 /* Effect state flags */
 #define FFB_STATE_FREE        0x00
@@ -39,6 +42,8 @@ typedef struct {
     uint32_t duration_ms;
     uint32_t start_ms;        /* HAL_GetTick() when effect started           */
     uint16_t phase;           /* Periodic: phase offset                      */
+    int16_t  ramp_start;      /* Ramp: start magnitude (-10000..10000)       */
+    int16_t  ramp_end;        /* Ramp: end magnitude                         */
     uint8_t  gain;            /* Per-effect gain 0..255 (Set Effect report)  */
 } FFB_Effect_t;
 

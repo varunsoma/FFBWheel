@@ -2,6 +2,6 @@
 #ifndef USB_HID_DESC_SIZE_H
 #define USB_HID_DESC_SIZE_H
 
-#define HID_REPORT_DESC_SIZE  947U   /* bytes in HID_ReportDescriptor */
+#define HID_REPORT_DESC_SIZE  1181U   /* bytes in HID_ReportDescriptor */
 
 #endif

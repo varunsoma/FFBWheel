@@ -19,18 +19,22 @@
 #define REPORT_ID_PID_STATE      0x0C  /* PID State Report (IN)              */
 #define REPORT_ID_PID_POOL       0x0D  /* PID Pool Report (FEATURE IN)       */
 #define REPORT_ID_BLOCK_FREE     0x0E  /* PID Block Free (OUT)               */
+#define REPORT_ID_SET_RAMP       0x0F  /* PID Set Ramp Force (OUT)           */
 
 /* ── "Array" selector values ─────────────────────────────────────────────────
  * HID array fields carry the 1-based POSITION of the chosen usage in the
  * descriptor's usage list (see usb_hid_desc.c), not the usage code itself.   */
 #define PID_ET_CONSTANT   1
-#define PID_ET_SQUARE     2
-#define PID_ET_SINE       3
-#define PID_ET_TRIANGLE   4
-#define PID_ET_SPRING     5
-#define PID_ET_DAMPER     6
-#define PID_ET_INERTIA    7
-#define PID_ET_FRICTION   8
+#define PID_ET_RAMP       2
+#define PID_ET_SQUARE     3
+#define PID_ET_SINE       4
+#define PID_ET_TRIANGLE   5
+#define PID_ET_SAW_UP     6
+#define PID_ET_SAW_DOWN   7
+#define PID_ET_SPRING     8
+#define PID_ET_DAMPER     9
+#define PID_ET_INERTIA   10
+#define PID_ET_FRICTION  11
 
 #define PID_OP_START       1
 #define PID_OP_START_SOLO  2
@@ -103,7 +107,8 @@ typedef struct __attribute__((packed)) {
     uint8_t  gain;                 /* 0..255                                */
     uint8_t  trigger_button;
     uint8_t  axes_dir_enable;      /* bit0 X enable, bit1 Y enable, bit2 direction enable */
-    uint16_t direction[2];         /* 0..35999 (0.01 deg), per axis         */
+    uint8_t  direction[2];         /* 0..255 = 0..360 deg, per axis         */
+    uint16_t type_specific_offset[2]; /* parameter block offsets (unused: device managed pool) */
 } PID_SetEffect_t;
 
 typedef struct __attribute__((packed)) {
@@ -111,8 +116,8 @@ typedef struct __attribute__((packed)) {
     uint8_t  effect_block_index;
     uint16_t attack_level;         /* 0..10000                              */
     uint16_t fade_level;           /* 0..10000                              */
-    uint16_t attack_time;          /* ms                                    */
-    uint16_t fade_time;            /* ms                                    */
+    uint32_t attack_time;          /* ms                                    */
+    uint32_t fade_time;            /* ms                                    */
 } PID_SetEnvelope_t;
 
 typedef struct __attribute__((packed)) {
@@ -133,7 +138,7 @@ typedef struct __attribute__((packed)) {
     uint16_t magnitude;            /* 0..10000                              */
     int16_t  offset;               /* -10000..10000                         */
     uint16_t phase;                /* 0..35999 (0.01 deg)                   */
-    uint16_t period;               /* ms                                    */
+    uint32_t period;               /* ms                                    */
 } PID_SetPeriodic_t;
 
 typedef struct __attribute__((packed)) {
@@ -141,6 +146,13 @@ typedef struct __attribute__((packed)) {
     uint8_t  effect_block_index;
     int16_t  magnitude;            /* -10000..10000                         */
 } PID_SetConstant_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t  report_id;
+    uint8_t  effect_block_index;
+    int16_t  ramp_start;           /* -10000..10000                         */
+    int16_t  ramp_end;             /* -10000..10000                         */
+} PID_SetRamp_t;
 
 typedef struct __attribute__((packed)) {
     uint8_t  report_id;
@@ -171,11 +183,12 @@ _Static_assert(sizeof(PID_State_t)                ==  3, "PID state size");
 _Static_assert(sizeof(PID_CreateEffectFeature_t)  ==  4, "create effect size");
 _Static_assert(sizeof(PID_BlockLoad_t)            ==  5, "block load size");
 _Static_assert(sizeof(PID_PoolReport_t)           ==  5, "pool report size");
-_Static_assert(sizeof(PID_SetEffect_t)            == 16, "set effect size");
-_Static_assert(sizeof(PID_SetEnvelope_t)          == 10, "set envelope size");
+_Static_assert(sizeof(PID_SetEffect_t)            == 18, "set effect size");
+_Static_assert(sizeof(PID_SetEnvelope_t)          == 14, "set envelope size");
 _Static_assert(sizeof(PID_SetCondition_t)         == 15, "set condition size");
-_Static_assert(sizeof(PID_SetPeriodic_t)          == 10, "set periodic size");
+_Static_assert(sizeof(PID_SetPeriodic_t)          == 12, "set periodic size");
 _Static_assert(sizeof(PID_SetConstant_t)          ==  4, "set constant size");
+_Static_assert(sizeof(PID_SetRamp_t)              ==  6, "set ramp size");
 _Static_assert(sizeof(PID_EffectOperation_t)      ==  4, "effect operation size");
 _Static_assert(sizeof(PID_DeviceControl_t)        ==  2, "device control size");
 _Static_assert(sizeof(PID_DeviceGain_t)           ==  2, "device gain size");

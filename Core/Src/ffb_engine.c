@@ -88,9 +88,12 @@ static uint8_t map_et(uint8_t pid_et)
 {
     switch (pid_et) {
         case PID_ET_CONSTANT: return FFB_ET_CONSTANT;
+        case PID_ET_RAMP:     return FFB_ET_RAMP;
         case PID_ET_SQUARE:   return FFB_ET_SQUARE;
         case PID_ET_SINE:     return FFB_ET_SINE;
         case PID_ET_TRIANGLE: return FFB_ET_TRIANGLE;
+        case PID_ET_SAW_UP:   return FFB_ET_SAW_UP;
+        case PID_ET_SAW_DOWN: return FFB_ET_SAW_DOWN;
         case PID_ET_SPRING:   return FFB_ET_SPRING;
         case PID_ET_DAMPER:   return FFB_ET_DAMPER;
         case PID_ET_INERTIA:  return FFB_ET_INERTIA;
@@ -205,6 +208,16 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
         break;
     }
 
+    case REPORT_ID_SET_RAMP: {
+        if (len < sizeof(PID_SetRamp_t)) break;
+        const PID_SetRamp_t *r = (const PID_SetRamp_t *)data;
+        int idx = slot_from_ebi(r->effect_block_index);
+        if (idx < 0) break;
+        s_effects[idx].ramp_start = r->ramp_start;
+        s_effects[idx].ramp_end   = r->ramp_end;
+        break;
+    }
+
     case REPORT_ID_SET_PERIODIC: {
         if (len < sizeof(PID_SetPeriodic_t)) break;
         const PID_SetPeriodic_t *r = (const PID_SetPeriodic_t *)data;
@@ -213,7 +226,7 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
         s_effects[idx].magnitude = (int16_t)r->magnitude;
         s_effects[idx].offset    = r->offset;
         s_effects[idx].phase     = r->phase;
-        s_effects[idx].period_ms = r->period;
+        s_effects[idx].period_ms = (r->period > 0xFFFFU) ? 0xFFFFU : (uint16_t)r->period;
         break;
     }
 
@@ -224,8 +237,8 @@ void FFB_ProcessReport(uint8_t report_id, uint8_t *data, uint16_t len)
         if (idx < 0) break;
         s_effects[idx].attack_level = (int16_t)r->attack_level;
         s_effects[idx].fade_level   = (int16_t)r->fade_level;
-        s_effects[idx].attack_time  = r->attack_time;
-        s_effects[idx].fade_time    = r->fade_time;
+        s_effects[idx].attack_time  = (r->attack_time > 0xFFFFU) ? 0xFFFFU : (uint16_t)r->attack_time;
+        s_effects[idx].fade_time    = (r->fade_time   > 0xFFFFU) ? 0xFFFFU : (uint16_t)r->fade_time;
         break;
     }
 
@@ -417,6 +430,29 @@ static int32_t calc_effect(FFB_Effect_t *e, float angle,
         int32_t mag = (int32_t)((float)e->magnitude * SCALE);
         torque = (phase < (e->period_ms / 2)) ? mag : -mag;
         torque += (int32_t)((float)e->offset * SCALE);
+        torque = (torque * g_cfg.ffb_strength) / 100;
+        break;
+    }
+
+    case FFB_ET_RAMP: {
+        /* Linear change from ramp_start to ramp_end over the effect duration. */
+        float frac = 0.0f;
+        if (e->duration_ms != 0xFFFFFFFF && e->duration_ms > 0) {
+            frac = (float)(now - e->start_ms) / (float)e->duration_ms;
+            if (frac > 1.0f) frac = 1.0f;
+        }
+        float v = (float)e->ramp_start + ((float)e->ramp_end - (float)e->ramp_start) * frac;
+        torque = (int32_t)(v * SCALE);
+        torque = (torque * g_cfg.ffb_strength) / 100;
+        break;
+    }
+
+    case FFB_ET_SAW_UP:
+    case FFB_ET_SAW_DOWN: {
+        if (e->period_ms == 0) break;
+        float t = (float)((now - e->start_ms) % e->period_ms) / (float)e->period_ms;
+        float saw = (e->type == FFB_ET_SAW_UP) ? (2.0f * t - 1.0f) : (1.0f - 2.0f * t);
+        torque = (int32_t)((saw * (float)e->magnitude + (float)e->offset) * SCALE);
         torque = (torque * g_cfg.ffb_strength) / 100;
         break;
     }

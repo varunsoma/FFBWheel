@@ -89,8 +89,8 @@ int main(void)
     PID_BlockLoad_t bl; FFB_GetBlockLoadReport(&bl);
     CHECK(bl.ram_pool_avail == FFB_MAX_EFFECTS - 1);
 
-    /* 6. Unsupported effect type (ramp = not in list, position 0 / 9) is refused */
-    PID_CreateEffectFeature_t bad = { REPORT_ID_CREATE_EFFECT, 9, 0 }; send(&bad, sizeof bad);
+    /* 6. Effect type position that is not in the descriptor list (12) is refused */
+    PID_CreateEffectFeature_t bad = { REPORT_ID_CREATE_EFFECT, 12, 0 }; send(&bad, sizeof bad);
     FFB_GetBlockLoadReport(&bl);
     CHECK(bl.load_status == PID_LOAD_ERROR && bl.effect_block_index == 0);
 
@@ -141,6 +141,25 @@ int main(void)
     CHECK(FFB_Calculate(0, 0) > 0);
     g_now += 250;
     CHECK(FFB_Calculate(0, 0) == 0);
+
+    /* 11. Ramp and sawtooth (types a game may create at start-up) */
+    g_now = 20000; FFB_Init();
+    uint8_t rp = create_effect(PID_ET_RAMP); CHECK(rp == 1);
+    set_effect(rp, PID_ET_RAMP, 1000, 255);
+    PID_SetRamp_t rr = { REPORT_ID_SET_RAMP, rp, -4000, 4000 }; send(&rr, sizeof rr);
+    start(rp, PID_OP_START);
+    int32_t r0 = FFB_Calculate(0, 0); g_now += 500; int32_t r1 = FFB_Calculate(0, 0); g_now += 499; int32_t r2 = FFB_Calculate(0, 0);
+    printf("ramp: t=0 -> %d, t=500 -> %d, t=999 -> %d\n", r0, r1, r2);
+    CHECK(r0 < 0 && r2 > 0 && r0 < r1 && r1 <= r2);
+    FFB_Init();
+    uint8_t sw = create_effect(PID_ET_SAW_UP); CHECK(sw == 1);
+    set_effect(sw, PID_ET_SAW_UP, PID_DURATION_INFINITE, 255);
+    PID_SetPeriodic_t sp2 = { REPORT_ID_SET_PERIODIC, sw, 5000, 0, 0, 1000 }; send(&sp2, sizeof sp2);
+    g_now = 30000; start(sw, PID_OP_START);
+    int32_t s0 = FFB_Calculate(0, 0); g_now += 900; int32_t s1 = FFB_Calculate(0, 0);
+    printf("sawtooth up: start -> %d, late -> %d\n", s0, s1);
+    CHECK(s0 < 0 && s1 > 0);
+    for (int ty = PID_ET_CONSTANT; ty <= PID_ET_FRICTION; ty++) { FFB_Init(); CHECK(create_effect((uint8_t)ty) == 1); }
 
     printf(fails ? "\n%d CHECK(S) FAILED\n" : "\nALL ENGINE CHECKS PASSED\n", fails);
     return fails != 0;
