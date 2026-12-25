@@ -3,11 +3,29 @@
 Open-source firmware for a direct-drive FFB steering wheel built on the **STM32F411 Black Pill**.  
 Appears in Windows as **FFB Steering Wheel** (DirectInput HID + CDC COM port for configuration).
 
-> **Status:** Working. Tested on STM32F411CEU6 (Black Pill) with BTS7960 motor driver and 775 DC motor.
+> **Status:** Firmware **v4.0**. Developed on STM32F411CEU6 (Black Pill) with BTS7960 motor driver and 775 DC motor.  
+> The v4 USB force-feedback layer is verified by simulation (see [Testing](#testing)); confirmation on a wheel with DirectInput games is still in progress — if Windows does not list the wheel as force-feedback capable, run `tools/di_probe.ps1` and open an issue with its output.
 
 ---
 
-## What's New in V3
+## What's New in V4
+
+- **Standard USB PID force-feedback descriptor** — rebuilt field-for-field on the vJoy descriptor that DirectInput accepts:
+  physical ranges on every PID field, Pool / Block Free / Ramp reports, all 11 standard effect types
+- **More effects** — Ramp, Sawtooth Up and Sawtooth Down added (now Constant, Ramp, Square, Sine, Triangle, Sawtooth ×2, Spring, Damper, Inertia, Friction)
+- **Effect handshake over the control pipe** — *Create New Effect* / *Block Load* / *Pool* feature reports and output reports over EP0, as Windows expects
+- **Device Control fixed** — selectors are list positions, not bit masks (*Stop All Effects* no longer disables the device); pause / continue / reset work
+- **Block Free, per-effect gain**, one condition block per axis, PID State read-back
+- **Config reply no longer truncated** — CDC transmit buffer raised to 1024 bytes, so the app reads back the saved settings correctly
+- **Safer settings** — flash write is verified after saving; stored steering calibration is validated on load (a bad min/center/max falls back to defaults)
+- **USB descriptor fixes** — configuration `wTotalLength` 116→107, HID class descriptor offset 91→84, `bcdDevice` now follows the firmware version
+- **Build without CubeIDE** — `build.ps1` + VS Code tasks (see [Building from Source](#building-from-source))
+- **Tooling** — retrying DFU flasher, HID/DirectInput probes, hardware-free simulator (`tools/`)
+- **Firmware v4.0** — config struct unchanged from v3.0, so settings saved by a v3.0 build are kept
+
+<details><summary>What was new in V3</summary>
+
+## V3
 
 - **STM FFB Utility** — standalone Windows desktop app (replaces web app)
 - **Encoder support** — quadrature encoder on PB4/PB5 (TIM3), any PPR
@@ -19,12 +37,14 @@ Appears in Windows as **FFB Steering Wheel** (DirectInput HID + CDC COM port for
 - **FFB profiles** — save, load, export, import named profiles
 - **Firmware v3.0** with config struct v3.0
 
+</details>
+
 ---
 
 ## Features
 
 **Firmware**
-- Full DirectInput PID force feedback — Spring, Damper, Friction, Inertia, Constant Force, Sine, Square, Triangle
+- Full USB PID force feedback (DirectInput) — Constant Force, Ramp, Sine, Square, Triangle, Sawtooth Up/Down, Spring, Damper, Inertia, Friction
 - Up to 8 simultaneous FFB effects with validated mixing
 - Steering + Throttle + Brake + Clutch axes (12-bit ADC, two-stage EMA + hysteresis filter)
 - H-pattern shifter (6 gears + Reverse via pushdown switch on PB8)
@@ -36,7 +56,7 @@ Appears in Windows as **FFB Steering Wheel** (DirectInput HID + CDC COM port for
 - Quadrature encoder support (TIM3, PB4/PB5, configurable PPR)
 - Three independent failsafes: IWDG watchdog (4s), USB timeout (200ms), stuck motor detection
 - All settings saved to flash — survives power cycles
-- Firmware v2.5
+- Firmware v4.0
 
 **STM FFB Utility App**
 - Standalone Windows desktop app (no browser needed)
@@ -129,7 +149,18 @@ Switch between pot and encoder in the app: Wheel Setup → Input Source.
 2. Hold **BOOT0**, press and release **RESET**, then release **BOOT0** — board enters DFU mode
 3. Open **STM32CubeProgrammer** → select **USB** → click Refresh → `USB1` appears
 4. Open File → select `FFBWheel.elf` from [Releases](../../releases/latest)
+   (or `Firmware/FFBWheel_v4.0.bin` / a `.bin` you built yourself — then set *Start address* to `0x08000000`)
 5. Click Download → wait → Disconnect → press RESET
+
+**DFU keeps failing?** Some Black Pill clones have an unreliable USB bootloader (random "Write failed", corrupted flash that
+still reports success). `tools/flash_chunks.ps1` writes in small verified pieces, re-writes any sector that does not read
+back correctly, and only finishes when the whole image matches:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\flash_chunks.ps1 -Bin Firmware\FFBWheel_v4.0.bin
+```
+
+An ST-Link over SWD avoids the USB bootloader entirely.
 
 After flashing the LED blinks and the device appears as **FFB Steering Wheel** in Device Manager and joy.cpl.
 
@@ -213,6 +244,11 @@ The firmware uses a JSON protocol over CDC (115200 baud). The app handles this a
 
 **FFB not working** — Check joy.cpl axes first. Enable FFB in game settings.
 
+**Windows / EmuWheel says the wheel is not FFB capable** — Run `tools/di_probe.ps1` (what DirectInput sees: it should list the wheel with
+`force feedback: YES` and its effect types) and `tools/hid_probe.ps1` (descriptor parse + effect create / block load / free handshake;
+add `-Move` to run the motor briefly). After flashing a different firmware revision, remove the old wheel in Device Manager
+(*View → Show hidden devices*, uninstall the HID game controller and USB composite entries) and replug so Windows re-reads the descriptor.
+
 **Steering inverted** — Use Invert toggle in app, or swap M+/M− on BTS7960.
 
 **Motor runs at startup** — Redo center calibration.
@@ -233,9 +269,37 @@ The firmware uses a JSON protocol over CDC (115200 baud). The app handles this a
 
 ## Building from Source
 
-Open in **STM32CubeIDE** (pre-configured for STM32F411CEU6).  
-Build: `Project → Build All`  
-Flash: Use `Debug/FFBWheel.elf` with STM32CubeProgrammer.
+**Without CubeIDE (VS Code / any terminal)** — needs only the Arm GNU Toolchain (`winget install -e --id Arm.GnuArmEmbeddedToolchain`):
+
+```
+powershell -ExecutionPolicy Bypass -File build.ps1            # Release (-Os)  ->  build/Release/FFBWheel.{elf,bin,hex}
+powershell -ExecutionPolicy Bypass -File build.ps1 -Config Debug
+```
+
+In VS Code press **Ctrl+Shift+B** (tasks in `.vscode/tasks.json`). Details in [BUILDING.md](BUILDING.md).
+
+**STM32CubeIDE** — open the project (pre-configured for STM32F411CEU6), `Project → Build All`, flash `Debug/FFBWheel.elf` (or `Release/`) with STM32CubeProgrammer.
+
+**HID descriptor** — `Core/Src/usb_hid_desc.c` and `Core/Inc/usb_hid_desc_size.h` are generated. Edit `tools/gen_hid_desc.py`
+and run `python tools/gen_hid_desc.py .` from the repository root; the build fails (`_Static_assert`) if descriptor, size
+and report structs disagree.
+
+---
+
+## Testing
+
+| What | How |
+|---|---|
+| FFB engine unit test (no hardware) | `tools/host_test/test_ffb_engine.c` (command in the file header) |
+| Windows PID host simulation — replays the report sequence DirectInput uses for Forza EmuWheel's effects (Constant, Sine, Spring, Damper) against the real descriptor and engine | `tools/host_test/pid_host_sim.py` |
+| Descriptor as Windows parses it + effect handshake (wheel plugged in) | `tools/hid_probe.ps1` |
+| Is the wheel force-feedback capable for DirectInput? (wheel plugged in) | `tools/di_probe.ps1` |
+
+### Forza Horizon (EmuWheel + vJoy)
+
+[Forza EmuWheel](https://github.com/EmuWheel-RE/Feeder) forwards the game's force feedback from a vJoy device to a DirectInput wheel.
+It needs the wheel to be force-feedback capable with at least Constant Force, Sine, Spring and Damper effects on one actuator axis
+(X = steering here). Check with `tools/di_probe.ps1` before starting EmuWheel.
 
 ---
 

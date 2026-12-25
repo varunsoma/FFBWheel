@@ -21,6 +21,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_core.h"
 #include "usbd_desc.h"
+#include "ffb_wheel.h"   /* FW_VERSION_MAJOR / FW_VERSION_MINOR */
 #include "usbd_conf.h"
 #include "usb_hid_desc.h"
 
@@ -152,6 +153,8 @@ USBD_DescriptorsTypeDef FS_Desc =
 #if defined ( __ICCARM__ ) /* IAR Compiler */
   #pragma data_alignment=4
 #endif /* defined ( __ICCARM__ ) */
+_Static_assert(FW_VERSION_MAJOR < 10 && FW_VERSION_MINOR < 10, "bcdDevice is BCD: keep each version digit below 10");
+
 /** USB standard device descriptor. */
 __ALIGN_BEGIN uint8_t USBD_FS_DeviceDesc[USB_LEN_DEV_DESC] __ALIGN_END =
 {
@@ -173,8 +176,8 @@ __ALIGN_BEGIN uint8_t USBD_FS_DeviceDesc[USB_LEN_DEV_DESC] __ALIGN_END =
   HIBYTE(USBD_VID),           /*idVendor*/
   LOBYTE(USBD_PID_FS),        /*idProduct*/
   HIBYTE(USBD_PID_FS),        /*idProduct*/
-  0x00,                       /*bcdDevice rel. 2.00*/
-  0x02,
+  FW_VERSION_MINOR,           /*bcdDevice low byte  (release = firmware version, e.g. 4.00)*/
+  FW_VERSION_MAJOR,           /*bcdDevice high byte*/
   USBD_IDX_MFC_STR,           /*Index of manufacturer  string*/
   USBD_IDX_PRODUCT_STR,       /*Index of product string*/
   USBD_IDX_SERIAL_STR,        /*Index of serial number string*/

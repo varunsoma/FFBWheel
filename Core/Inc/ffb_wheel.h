@@ -14,7 +14,7 @@
 /* Reverse sw   : PB8      (INPUT_PULLUP)                                    */
 
 /* ── Firmware version ────────────────────────────────────────────────────── */
-#define FW_VERSION_MAJOR  3
+#define FW_VERSION_MAJOR  4
 #define FW_VERSION_MINOR  0
 
 /* ── Input mode ──────────────────────────────────────────────────────────── */
@@ -54,7 +54,8 @@
 
 /* ── Flash ───────────────────────────────────────────────────────────────── */
 #define CONFIG_FLASH_ADDR  0x08060000UL
-#define CONFIG_MAGIC       0xFFBB0300UL   /* V3.0 — changes with struct layout */
+#define CONFIG_MAGIC       0xFFBB0300UL   /* Config struct layout "3.0". Change ONLY when the struct layout changes
+                                              (it invalidates saved settings). Unchanged in firmware v4.0. */
 
 /* ── HID axis range ──────────────────────────────────────────────────────── */
 #define HID_AXIS_MIN  -32767
